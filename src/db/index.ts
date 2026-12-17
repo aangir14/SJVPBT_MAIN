@@ -7,7 +7,7 @@ import * as schema from "./schema";
 // Using Pool + WebSockets enables full interactive db.transaction() support.
 neonConfig.webSocketConstructor = ws;
 
-type AppDatabase = NeonDatabase<typeof schema>;
+type AppDatabase = NeonDatabase<typeof schema> & { $client: Pool };
 
 const globalForDb = globalThis as unknown as {
   pool?: Pool;
