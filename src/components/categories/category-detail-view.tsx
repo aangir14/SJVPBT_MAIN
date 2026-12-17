@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { Pencil } from "lucide-react";
 import { AddPledgeDialog } from "@/components/categories/add-pledge-dialog";
 import { DonorPledgesTable } from "@/components/categories/donor-pledges-table";
+import { PledgeDetailSheet } from "@/components/categories/pledge-detail-sheet";
 import { CategoryStatusBadge } from "@/components/common/status-badge";
 import { CategoryFormDialog } from "@/components/sites/category-form-dialog";
 import {
@@ -38,11 +39,18 @@ export function CategoryDetailView({
   initialQuery,
   canEditCategory,
   canDeleteCategory,
+  canVoidPayment,
+  canDeletePledge,
 }: CategoryDetailViewProps) {
   const router = useRouter();
   const [editCategoryOpen, setEditCategoryOpen] = useState(false);
   const [addPledgeOpen, setAddPledgeOpen] = useState(false);
   const [selectedPledgeId, setSelectedPledgeId] = useState<number | null>(null);
+
+  const selectedPledge =
+    selectedPledgeId !== null
+      ? (data.rows.find((r) => r.pledgeId === selectedPledgeId) ?? null)
+      : null;
 
   const categoryForEdit: CategoryWithStats = {
     id: data.category.id,
@@ -188,10 +196,15 @@ export function CategoryDetailView({
         onSelectPledge={(pledgeId) => setSelectedPledgeId(pledgeId)}
       />
 
-      {/* Temporary selection indicator for Phase 4; replaced by PledgeDetailSheet in Phase 5 */}
-      {selectedPledgeId ? (
-        <div className="sr-only" data-selected-pledge={selectedPledgeId} />
-      ) : null}
+      <PledgeDetailSheet
+        pledge={selectedPledge}
+        open={selectedPledge !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedPledgeId(null);
+        }}
+        canVoidPayment={canVoidPayment}
+        canDeletePledge={canDeletePledge}
+      />
 
       {canEditCategory ? (
         <CategoryFormDialog
