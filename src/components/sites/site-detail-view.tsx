@@ -290,15 +290,24 @@ export function SiteDetailView({
                 {filteredCategories.map((cat) => (
                   <TableRow
                     key={cat.id}
+                    onMouseEnter={() =>
+                      router.prefetch(
+                        `/sites/${site.id}/categories/${cat.id}`
+                      )
+                    }
                     onClick={() =>
                       router.push(`/sites/${site.id}/categories/${cat.id}`)
                     }
                     className="cursor-pointer transition-colors hover:bg-muted/50"
                   >
                     <TableCell>
-                      <div className="font-medium text-foreground">
+                      <Link
+                        href={`/sites/${site.id}/categories/${cat.id}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="font-medium text-foreground hover:underline"
+                      >
                         {cat.name}
-                      </div>
+                      </Link>
                       {cat.description ? (
                         <div className="text-xs text-muted-foreground line-clamp-1">
                           {cat.description}

@@ -8,12 +8,16 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
   Ban,
   CheckCircle2,
+  History,
   Loader2,
   Pencil,
   Plus,
   Printer,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { PledgeStatusBadge } from "@/components/common/status-badge";
@@ -50,9 +54,11 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   FIELD_META,
   PAYMENT_MODE_LABELS,
+  PLEDGE_CHANGE_TYPE_LABELS,
   TABLE_COLUMNS,
   UI_LABELS,
   type PaymentMode,
+  type PledgeChangeType,
 } from "@/config/app";
 import { formatDateIN, todayIST } from "@/lib/format";
 import {
@@ -65,10 +71,12 @@ import {
 import {
   donorFormSchema,
   paymentFormSchema,
+  revisePledgeFormSchema,
   updatePledgeFormSchema,
   voidPaymentFormSchema,
   type DonorFormValues,
   type PaymentFormValues,
+  type RevisePledgeFormValues,
   type UpdatePledgeFormValues,
   type VoidPaymentFormValues,
 } from "@/lib/validations/pledges";
@@ -76,11 +84,13 @@ import { updateDonorAction } from "@/server/donors";
 import {
   checkReceiptNumberExistsAction,
   createPaymentAction,
-  getPledgeInstallmentsAction,
+  getPledgeDrawerDetailsAction,
   voidPaymentAction,
   type InstallmentRow,
+  type PledgeLogRow,
 } from "@/server/payments";
 import {
+  revisePledgeAction,
   softDeletePledgeAction,
   updatePledgeAction,
   type CategoryPledgeRow,
@@ -101,6 +111,13 @@ const PAYMENT_MODES: PaymentMode[] = [
   "bank_transfer",
   "other",
 ];
+
+const CHANGE_BADGE_STYLES: Record<PledgeChangeType, string> = {
+  initial: "border-slate-200 bg-slate-100 text-slate-700",
+  increase: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  decrease: "border-amber-200 bg-amber-50 text-amber-800",
+  adjustment: "border-sky-200 bg-sky-50 text-sky-700",
+};
 
 export function PledgeDetailSheet({
   pledge,
@@ -139,30 +156,37 @@ function PledgeDetailSheetBody({
   const [installments, setInstallments] = useState<InstallmentRow[] | null>(
     null
   );
+  const [pledgeLogsList, setPledgeLogsList] = useState<PledgeLogRow[] | null>(
+    null
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [voidingPaymentId, setVoidingPaymentId] = useState<number | null>(null);
 
   const [editingDonor, setEditingDonor] = useState(false);
-  const [editingPledge, setEditingPledge] = useState(false);
+  const [pledgeActionMode, setPledgeActionMode] = useState<
+    "view" | "revise" | "edit"
+  >("view");
 
-  const refreshInstallments = async () => {
+  const refreshDrawerDetails = async () => {
     setLoadError(null);
-    const res = await getPledgeInstallmentsAction(pledge.pledgeId);
-    if (!res.success) {
-      setLoadError(res.error ?? "Failed to load installments.");
+    const res = await getPledgeDrawerDetailsAction(pledge.pledgeId);
+    if (!res.success || !res.data) {
+      setLoadError(res.error ?? "Failed to load pledge details.");
       return;
     }
-    setInstallments(res.data ?? []);
+    setInstallments(res.data.installments);
+    setPledgeLogsList(res.data.pledgeLogs);
   };
 
   useEffect(() => {
     let active = true;
-    getPledgeInstallmentsAction(pledge.pledgeId).then((res) => {
+    getPledgeDrawerDetailsAction(pledge.pledgeId).then((res) => {
       if (!active) return;
-      if (!res.success) {
-        setLoadError(res.error ?? "Failed to load installments.");
+      if (!res.success || !res.data) {
+        setLoadError(res.error ?? "Failed to load pledge details.");
       } else {
-        setInstallments(res.data ?? []);
+        setInstallments(res.data.installments);
+        setPledgeLogsList(res.data.pledgeLogs);
       }
     });
     return () => {
@@ -189,7 +213,7 @@ function PledgeDetailSheetBody({
   });
 
   const handleMutationSuccess = async () => {
-    await refreshInstallments();
+    await refreshDrawerDetails();
     router.refresh();
   };
 
@@ -206,7 +230,7 @@ function PledgeDetailSheetBody({
           </div>
           <SheetDescription>
             {[pledge.phone, pledge.city].filter(Boolean).join(" · ") ||
-              "Donor pledge & installment history"}
+              "Donor pledge, revision logs & installment history"}
           </SheetDescription>
         </SheetHeader>
 
@@ -393,6 +417,185 @@ function PledgeDetailSheetBody({
 
         <Separator />
 
+        {/* Pledge Details + Revise Pledge */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-foreground">
+              Pledge Details
+            </h3>
+            {pledgeActionMode === "view" ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 text-xs"
+                  onClick={() => setPledgeActionMode("revise")}
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  Increase / Decrease
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 text-xs"
+                  onClick={() => setPledgeActionMode("edit")}
+                >
+                  <Pencil className="h-3 w-3" />
+                  Edit
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {pledgeActionMode === "revise" ? (
+            <RevisePledgeForm
+              pledge={pledge}
+              onCancel={() => setPledgeActionMode("view")}
+              onSaved={async () => {
+                setPledgeActionMode("view");
+                await handleMutationSuccess();
+              }}
+            />
+          ) : pledgeActionMode === "edit" ? (
+            <EditPledgeForm
+              pledge={pledge}
+              canDelete={canDeletePledge}
+              onCancel={() => setPledgeActionMode("view")}
+              onSaved={async () => {
+                setPledgeActionMode("view");
+                await handleMutationSuccess();
+              }}
+              onDeleted={() => {
+                onClose();
+                router.refresh();
+              }}
+            />
+          ) : (
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border bg-muted/15 p-3.5 text-xs">
+              <div>
+                <dt className="text-muted-foreground">Current Promised Amount</dt>
+                <dd className="font-medium tabular-nums">
+                  {formatINR(pledge.pledgedAmountPaise)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Initial Pledge Date</dt>
+                <dd className="tabular-nums">{formatDateIN(pledge.pledgeDate)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Due Date</dt>
+                <dd className="tabular-nums">{formatDateIN(pledge.dueDate)}</dd>
+              </div>
+              <div>
+                <dt className="text-muted-foreground">Last Payment</dt>
+                <dd className="tabular-nums">
+                  {formatDateIN(pledge.lastPaymentDate)}
+                </dd>
+              </div>
+              {pledge.pledgeNotes ? (
+                <div className="col-span-2">
+                  <dt className="text-muted-foreground">Notes</dt>
+                  <dd>{pledge.pledgeNotes}</dd>
+                </div>
+              ) : null}
+            </dl>
+          )}
+        </div>
+
+        <Separator />
+
+        {/* Pledge Logs Section */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <History className="h-4 w-4 text-muted-foreground" />
+              <h3 className="text-sm font-semibold text-foreground">
+                Pledge Logs
+              </h3>
+            </div>
+            {pledgeLogsList ? (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {pledgeLogsList.length}{" "}
+                {pledgeLogsList.length === 1 ? "entry" : "entries"}
+              </span>
+            ) : null}
+          </div>
+
+          {pledgeLogsList === null ? (
+            <Skeleton className="h-20 w-full" />
+          ) : pledgeLogsList.length === 0 ? (
+            <p className="rounded-lg border border-dashed py-5 text-center text-xs text-muted-foreground">
+              No pledge change history recorded yet.
+            </p>
+          ) : (
+            <div className="rounded-lg border overflow-hidden">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/40 hover:bg-muted/40">
+                    <TableHead>{TABLE_COLUMNS.pledgeLogs.effectiveDate}</TableHead>
+                    <TableHead>{TABLE_COLUMNS.pledgeLogs.changeType}</TableHead>
+                    <TableHead className="text-right">
+                      {TABLE_COLUMNS.pledgeLogs.delta}
+                    </TableHead>
+                    <TableHead className="text-right">
+                      {TABLE_COLUMNS.pledgeLogs.newAmount}
+                    </TableHead>
+                    <TableHead>{TABLE_COLUMNS.pledgeLogs.reason}</TableHead>
+                    <TableHead>{TABLE_COLUMNS.pledgeLogs.changedBy}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {pledgeLogsList.map((log) => (
+                    <TableRow key={log.id}>
+                      <TableCell className="tabular-nums text-xs">
+                        {formatDateIN(log.effectiveDate)}
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant="outline"
+                          className={
+                            CHANGE_BADGE_STYLES[log.changeType] + " text-[10px]"
+                          }
+                        >
+                          {PLEDGE_CHANGE_TYPE_LABELS[log.changeType]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-medium">
+                        {log.deltaPaise > 0 ? (
+                          <span className="inline-flex items-center gap-0.5 text-emerald-700">
+                            <ArrowUpRight className="h-3 w-3" />+
+                            {formatINR(log.deltaPaise)}
+                          </span>
+                        ) : log.deltaPaise < 0 ? (
+                          <span className="inline-flex items-center gap-0.5 text-amber-700">
+                            <ArrowDownRight className="h-3 w-3" />
+                            {formatINR(log.deltaPaise)}
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-xs font-medium">
+                        {formatINR(log.newAmountPaise)}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground max-w-[160px] truncate">
+                        {log.reason || "—"}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {log.changedByName}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </div>
+
+        <Separator />
+
         {/* Donor Details (Editable) */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -452,74 +655,6 @@ function PledgeDetailSheetBody({
                 <div className="col-span-2">
                   <dt className="text-muted-foreground">Notes</dt>
                   <dd>{pledge.donorNotes}</dd>
-                </div>
-              ) : null}
-            </dl>
-          )}
-        </div>
-
-        <Separator />
-
-        {/* Pledge Details (Editable) */}
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-foreground">
-              Pledge Details
-            </h3>
-            {!editingPledge ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 gap-1 text-xs"
-                onClick={() => setEditingPledge(true)}
-              >
-                <Pencil className="h-3 w-3" />
-                Edit
-              </Button>
-            ) : null}
-          </div>
-
-          {editingPledge ? (
-            <EditPledgeForm
-              pledge={pledge}
-              canDelete={canDeletePledge}
-              onCancel={() => setEditingPledge(false)}
-              onSaved={() => {
-                setEditingPledge(false);
-                router.refresh();
-              }}
-              onDeleted={() => {
-                onClose();
-                router.refresh();
-              }}
-            />
-          ) : (
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg border bg-muted/15 p-3.5 text-xs">
-              <div>
-                <dt className="text-muted-foreground">Promised Amount</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatINR(pledge.pledgedAmountPaise)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Pledge Date</dt>
-                <dd className="tabular-nums">{formatDateIN(pledge.pledgeDate)}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Due Date</dt>
-                <dd className="tabular-nums">{formatDateIN(pledge.dueDate)}</dd>
-              </div>
-              <div>
-                <dt className="text-muted-foreground">Last Payment</dt>
-                <dd className="tabular-nums">
-                  {formatDateIN(pledge.lastPaymentDate)}
-                </dd>
-              </div>
-              {pledge.pledgeNotes ? (
-                <div className="col-span-2">
-                  <dt className="text-muted-foreground">Notes</dt>
-                  <dd>{pledge.pledgeNotes}</dd>
                 </div>
               ) : null}
             </dl>
@@ -780,6 +915,182 @@ function AddInstallmentSection({
         </div>
       </form>
     </div>
+  );
+}
+
+function RevisePledgeForm({
+  pledge,
+  onCancel,
+  onSaved,
+}: {
+  pledge: CategoryPledgeRow;
+  onCancel: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  const {
+    register,
+    control,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<RevisePledgeFormValues>({
+    resolver: zodResolver(revisePledgeFormSchema),
+    defaultValues: {
+      operation: "increase",
+      amountRupees: "",
+      effectiveDate: todayIST(),
+      reason: "",
+    },
+  });
+
+  const operation = useWatch({ control, name: "operation" });
+  const amountInput = useWatch({ control, name: "amountRupees" });
+  const enteredPaise = parseRupeesToPaise(amountInput ?? "") ?? 0;
+
+  let previewTotalPaise = pledge.pledgedAmountPaise;
+  if (enteredPaise > 0) {
+    if (operation === "increase") {
+      previewTotalPaise = pledge.pledgedAmountPaise + enteredPaise;
+    } else if (operation === "decrease") {
+      previewTotalPaise = pledge.pledgedAmountPaise - enteredPaise;
+    } else {
+      previewTotalPaise = enteredPaise;
+    }
+  }
+
+  const onSubmit = (values: RevisePledgeFormValues) => {
+    setServerError(null);
+    startTransition(async () => {
+      const result = await revisePledgeAction(pledge.pledgeId, values);
+      if (!result.success) {
+        setServerError(result.error ?? "Could not revise pledge.");
+        return;
+      }
+      await onSaved();
+    });
+  };
+
+  return (
+    <form
+      onSubmit={handleSubmit(onSubmit)}
+      className="space-y-3 rounded-lg border bg-muted/15 p-3.5"
+    >
+      <p className="text-xs font-medium text-foreground">
+        Adjust Commitment (Current: {formatINR(pledge.pledgedAmountPaise)})
+      </p>
+
+      {serverError ? (
+        <Alert variant="destructive">
+          <AlertCircle className="h-4 w-4" />
+          <AlertDescription>{serverError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="space-y-1">
+          <Label htmlFor="rev-op" className="text-xs">
+            Adjustment Type
+          </Label>
+          <Controller
+            name="operation"
+            control={control}
+            render={({ field }) => (
+              <Select
+                value={field.value}
+                onValueChange={field.onChange}
+                disabled={isPending}
+              >
+                <SelectTrigger id="rev-op" className="w-full bg-background">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="increase">Add to pledge (+)</SelectItem>
+                  <SelectItem value="decrease">Reduce pledge (-)</SelectItem>
+                  <SelectItem value="set">Set new total (=)</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+          />
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor="rev-amount" className="text-xs">
+            Amount (₹) *
+          </Label>
+          <Input
+            id="rev-amount"
+            inputMode="decimal"
+            placeholder="e.g., 25000"
+            disabled={isPending}
+            className="bg-background"
+            {...register("amountRupees")}
+          />
+          {errors.amountRupees ? (
+            <p className="text-xs text-destructive">
+              {errors.amountRupees.message}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="space-y-1">
+          <Label htmlFor="rev-date" className="text-xs">
+            Effective Date *
+          </Label>
+          <Input
+            id="rev-date"
+            type="date"
+            disabled={isPending}
+            className="bg-background"
+            {...register("effectiveDate")}
+          />
+          {errors.effectiveDate ? (
+            <p className="text-xs text-destructive">
+              {errors.effectiveDate.message}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      {enteredPaise > 0 ? (
+        <p className="text-xs text-muted-foreground">
+          New promised total will be{" "}
+          <span className="font-semibold text-foreground tabular-nums">
+            {formatINR(previewTotalPaise)}
+          </span>
+          .
+        </p>
+      ) : null}
+
+      <div className="space-y-1">
+        <Label htmlFor="rev-reason" className="text-xs">
+          Reason / Note
+        </Label>
+        <Input
+          id="rev-reason"
+          placeholder="e.g., Additional promise at event / Donor reduced commitment"
+          disabled={isPending}
+          className="bg-background"
+          {...register("reason")}
+        />
+      </div>
+
+      <div className="flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onCancel}
+          disabled={isPending}
+        >
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={isPending}>
+          {isPending ? "Saving..." : "Save adjustment"}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -1051,7 +1362,7 @@ function EditPledgeForm({
   pledge: CategoryPledgeRow;
   canDelete: boolean;
   onCancel: () => void;
-  onSaved: () => void;
+  onSaved: () => Promise<void>;
   onDeleted: () => void;
 }) {
   const [serverError, setServerError] = useState<string | null>(null);
@@ -1069,6 +1380,7 @@ function EditPledgeForm({
       pledgeDate: pledge.pledgeDate,
       dueDate: pledge.dueDate ?? "",
       notes: pledge.pledgeNotes ?? "",
+      changeReason: "",
     },
   });
 
@@ -1080,7 +1392,7 @@ function EditPledgeForm({
         setServerError(result.error ?? "Could not update pledge.");
         return;
       }
-      onSaved();
+      await onSaved();
     });
   };
 
@@ -1160,6 +1472,19 @@ function EditPledgeForm({
             <p className="text-xs text-destructive">{errors.dueDate.message}</p>
           ) : null}
         </div>
+      </div>
+
+      <div className="space-y-1">
+        <Label htmlFor="edit-pledge-change-reason" className="text-xs">
+          Reason for amount change (if changed)
+        </Label>
+        <Input
+          id="edit-pledge-change-reason"
+          placeholder="Optional note for Pledge Logs"
+          disabled={isPending}
+          className="bg-background"
+          {...register("changeReason")}
+        />
       </div>
 
       <div className="space-y-1">

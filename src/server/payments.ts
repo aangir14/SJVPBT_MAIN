@@ -1,19 +1,26 @@
 "use server";
 
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { revalidatePath } from "next/cache";
-import type { PaymentMode } from "@/config/app";
+import { revalidatePath, unstable_cache } from "next/cache";
+import type { PaymentMode, PledgeChangeType } from "@/config/app";
 import {
   db,
+  dbRead,
   donationCategories,
   donors,
   payments,
+  pledgeLogs,
   pledges,
   sites,
   users,
 } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireActionUser, requireAdminUser } from "@/lib/auth";
+import {
+  CACHE_TAGS,
+  DATA_CACHE_TTL_SECONDS,
+  invalidateCategoryCaches,
+} from "@/lib/cache";
 import { rupeesToPaise } from "@/lib/money";
 import {
   assertPermission,
@@ -43,9 +50,95 @@ export interface InstallmentRow {
   voidReason: string | null;
 }
 
-export async function getPledgeInstallmentsAction(
+export interface PledgeLogRow {
+  id: number;
+  pledgeId: number;
+  changeType: PledgeChangeType;
+  previousAmountPaise: number;
+  newAmountPaise: number;
+  deltaPaise: number;
+  effectiveDate: string;
+  reason: string | null;
+  changedByName: string;
+  createdAt: string;
+}
+
+export interface PledgeDrawerDetails {
+  installments: InstallmentRow[];
+  pledgeLogs: PledgeLogRow[];
+}
+
+async function fetchCachedPledgeDrawerDetails(
   pledgeId: number
-): Promise<ActionResponse<InstallmentRow[]>> {
+): Promise<PledgeDrawerDetails> {
+  return unstable_cache(
+    async (): Promise<PledgeDrawerDetails> => {
+      const [paymentRows, logRows] = await dbRead.batch([
+        dbRead
+          .select({
+            id: payments.id,
+            pledgeId: payments.pledgeId,
+            amountPaise: payments.amountPaise,
+            paymentDate: payments.paymentDate,
+            paymentMode: payments.paymentMode,
+            receiptNumber: payments.receiptNumber,
+            referenceNo: payments.referenceNo,
+            receivedByUserId: payments.receivedByUserId,
+            receivedByName: users.displayName,
+            notes: payments.notes,
+            voidedAt: payments.voidedAt,
+            voidReason: payments.voidReason,
+          })
+          .from(payments)
+          .innerJoin(users, eq(payments.receivedByUserId, users.id))
+          .where(
+            and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt))
+          )
+          .orderBy(desc(payments.paymentDate), desc(payments.id)),
+        dbRead
+          .select({
+            id: pledgeLogs.id,
+            pledgeId: pledgeLogs.pledgeId,
+            changeType: pledgeLogs.changeType,
+            previousAmountPaise: pledgeLogs.previousAmountPaise,
+            newAmountPaise: pledgeLogs.newAmountPaise,
+            deltaPaise: pledgeLogs.deltaPaise,
+            effectiveDate: pledgeLogs.effectiveDate,
+            reason: pledgeLogs.reason,
+            changedByName: users.displayName,
+            createdAt: pledgeLogs.createdAt,
+          })
+          .from(pledgeLogs)
+          .innerJoin(users, eq(pledgeLogs.changedByUserId, users.id))
+          .where(eq(pledgeLogs.pledgeId, pledgeId))
+          .orderBy(desc(pledgeLogs.effectiveDate), desc(pledgeLogs.id)),
+      ]);
+
+      return {
+        installments: paymentRows.map((r) => ({
+          ...r,
+          voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
+        })),
+        pledgeLogs: logRows.map((l) => ({
+          ...l,
+          createdAt: l.createdAt.toISOString(),
+        })),
+      };
+    },
+    ["pledge-drawer-details", String(pledgeId)],
+    {
+      revalidate: DATA_CACHE_TTL_SECONDS,
+      tags: [CACHE_TAGS.pledge(pledgeId)],
+    }
+  )();
+}
+
+/**
+ * Fetches both installments and pledge revision logs for the View drawer in one cached batch.
+ */
+export async function getPledgeDrawerDetailsAction(
+  pledgeId: number
+): Promise<ActionResponse<PledgeDrawerDetails>> {
   try {
     await requireActionUser();
 
@@ -53,40 +146,13 @@ export async function getPledgeInstallmentsAction(
       return { success: false, error: "Invalid pledge." };
     }
 
-    const rows = await db
-      .select({
-        id: payments.id,
-        pledgeId: payments.pledgeId,
-        amountPaise: payments.amountPaise,
-        paymentDate: payments.paymentDate,
-        paymentMode: payments.paymentMode,
-        receiptNumber: payments.receiptNumber,
-        referenceNo: payments.referenceNo,
-        receivedByUserId: payments.receivedByUserId,
-        receivedByName: users.displayName,
-        notes: payments.notes,
-        voidedAt: payments.voidedAt,
-        voidReason: payments.voidReason,
-      })
-      .from(payments)
-      .innerJoin(users, eq(payments.receivedByUserId, users.id))
-      .where(
-        and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt))
-      )
-      .orderBy(desc(payments.paymentDate), desc(payments.id));
-
-    return {
-      success: true,
-      data: rows.map((r) => ({
-        ...r,
-        voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
-      })),
-    };
+    const details = await fetchCachedPledgeDrawerDetails(pledgeId);
+    return { success: true, data: details };
   } catch (err) {
     return {
       success: false,
       error:
-        err instanceof Error ? err.message : "Could not load installments.",
+        err instanceof Error ? err.message : "Could not load pledge details.",
     };
   }
 }
@@ -101,7 +167,7 @@ export async function checkReceiptNumberExistsAction(
     return { exists: false };
   }
 
-  const [match] = await db
+  const [match] = await dbRead
     .select({ id: payments.id })
     .from(payments)
     .where(
@@ -198,6 +264,11 @@ export async function createPaymentAction(
       };
     });
 
+    invalidateCategoryCaches({
+      siteId: result.siteId,
+      categoryId: result.categoryId,
+      pledgeId,
+    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${result.siteId}`);
     revalidatePath(
@@ -277,9 +348,15 @@ export async function voidPaymentAction(
       return {
         siteId: existing.siteId,
         categoryId: existing.categoryId,
+        pledgeId: existing.payment.pledgeId,
       };
     });
 
+    invalidateCategoryCaches({
+      siteId: routeIds.siteId,
+      categoryId: routeIds.categoryId,
+      pledgeId: routeIds.pledgeId,
+    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${routeIds.siteId}`);
     revalidatePath(
@@ -326,7 +403,7 @@ export async function getPrintableReceipt(
     return null;
   }
 
-  const [row] = await db
+  const [row] = await dbRead
     .select({
       paymentId: payments.id,
       receiptNumber: payments.receiptNumber,

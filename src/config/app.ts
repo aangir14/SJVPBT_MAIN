@@ -59,6 +59,15 @@ export const PAYMENT_MODE_LABELS: Record<PaymentMode, string> = {
   other: "Other",
 };
 
+export type PledgeChangeType = "initial" | "increase" | "decrease" | "adjustment";
+
+export const PLEDGE_CHANGE_TYPE_LABELS: Record<PledgeChangeType, string> = {
+  initial: "Initial Pledge",
+  increase: "Increased",
+  decrease: "Decreased",
+  adjustment: "Adjusted",
+};
+
 export const USER_ROLE_LABELS: Record<UserRole, string> = {
   admin: "Admin",
   staff: "Staff",
@@ -203,11 +212,18 @@ export const TABLE_COLUMNS = {
     phone: "Phone",
     city: "City",
     pledgedAmount: "Promised",
-    pledgeDate: "Pledge Date",
     receivedAmount: "Received",
     balanceAmount: "Balance",
     status: "Status",
     lastPaymentDate: "Last Payment",
+  },
+  pledgeLogs: {
+    effectiveDate: "Date",
+    changeType: "Change",
+    delta: "Adjustment",
+    newAmount: "New Total",
+    reason: "Reason",
+    changedBy: "Updated By",
   },
   installments: {
     paymentDate: "Date",

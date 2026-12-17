@@ -39,6 +39,13 @@ export const pledgeStatusEnum = pgEnum("pledge_status", [
   "overdue",
 ]);
 
+export const pledgeChangeTypeEnum = pgEnum("pledge_change_type", [
+  "initial",
+  "increase",
+  "decrease",
+  "adjustment",
+]);
+
 export const paymentModeEnum = pgEnum("payment_mode", [
   "cash",
   "cheque",
@@ -196,6 +203,37 @@ export const pledges = pgTable(
   ]
 );
 
+export const pledgeLogs = pgTable(
+  "pledge_logs",
+  {
+    id: serial("id").primaryKey(),
+    pledgeId: integer("pledge_id")
+      .notNull()
+      .references(() => pledges.id),
+    changeType: pledgeChangeTypeEnum("change_type").notNull(),
+    previousAmountPaise: bigint("previous_amount_paise", {
+      mode: "number",
+    }).notNull(),
+    newAmountPaise: bigint("new_amount_paise", {
+      mode: "number",
+    }).notNull(),
+    deltaPaise: bigint("delta_paise", { mode: "number" }).notNull(),
+    effectiveDate: date("effective_date", { mode: "string" }).notNull(),
+    reason: text("reason"),
+    changedByUserId: integer("changed_by_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow()
+      .$onUpdate(() => new Date()),
+  },
+  (table) => [index("pledge_logs_pledge_id_idx").on(table.pledgeId)]
+);
+
 export const payments = pgTable(
   "payments",
   {
@@ -299,6 +337,18 @@ export const pledgesRelations = relations(pledges, ({ one, many }) => ({
     references: [donors.id],
   }),
   payments: many(payments),
+  logs: many(pledgeLogs),
+}));
+
+export const pledgeLogsRelations = relations(pledgeLogs, ({ one }) => ({
+  pledge: one(pledges, {
+    fields: [pledgeLogs.pledgeId],
+    references: [pledges.id],
+  }),
+  changedBy: one(users, {
+    fields: [pledgeLogs.changedByUserId],
+    references: [users.id],
+  }),
 }));
 
 export const paymentsRelations = relations(payments, ({ one }) => ({
@@ -340,6 +390,9 @@ export type NewDonor = typeof donors.$inferInsert;
 
 export type Pledge = typeof pledges.$inferSelect;
 export type NewPledge = typeof pledges.$inferInsert;
+
+export type PledgeLog = typeof pledgeLogs.$inferSelect;
+export type NewPledgeLog = typeof pledgeLogs.$inferInsert;
 
 export type Payment = typeof payments.$inferSelect;
 export type NewPayment = typeof payments.$inferInsert;

@@ -1,10 +1,15 @@
 "use server";
 
 import { and, asc, eq, isNull } from "drizzle-orm";
-import { revalidatePath } from "next/cache";
-import { db, donors } from "@/db";
+import { revalidatePath, unstable_cache } from "next/cache";
+import { db, dbRead, donors } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireActionUser, requireAdminUser } from "@/lib/auth";
+import {
+  CACHE_TAGS,
+  DATA_CACHE_TTL_SECONDS,
+  invalidateCategoryCaches,
+} from "@/lib/cache";
 import {
   assertPermission,
   canManageDonorsAndPledges,
@@ -23,19 +28,29 @@ export interface DonorOption {
   city: string | null;
 }
 
+const getCachedActiveDonors = unstable_cache(
+  async (): Promise<DonorOption[]> => {
+    return dbRead
+      .select({
+        id: donors.id,
+        fullName: donors.fullName,
+        phone: donors.phone,
+        city: donors.city,
+      })
+      .from(donors)
+      .where(isNull(donors.deletedAt))
+      .orderBy(asc(donors.fullName));
+  },
+  ["active-donors"],
+  {
+    revalidate: DATA_CACHE_TTL_SECONDS,
+    tags: [CACHE_TAGS.donors],
+  }
+);
+
 export async function listActiveDonors(): Promise<DonorOption[]> {
   await requireActionUser();
-
-  return db
-    .select({
-      id: donors.id,
-      fullName: donors.fullName,
-      phone: donors.phone,
-      city: donors.city,
-    })
-    .from(donors)
-    .where(isNull(donors.deletedAt))
-    .orderBy(asc(donors.fullName));
+  return getCachedActiveDonors();
 }
 
 export async function updateDonorAction(
@@ -91,6 +106,7 @@ export async function updateDonorAction(
       });
     });
 
+    invalidateCategoryCaches({ includeDonors: true });
     if (revalidateTargetPath) {
       revalidatePath(revalidateTargetPath);
     }
@@ -137,6 +153,7 @@ export async function softDeleteDonorAction(
       });
     });
 
+    invalidateCategoryCaches({ includeDonors: true });
     revalidatePath("/sites");
     return { success: true };
   } catch (err) {

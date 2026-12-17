@@ -219,25 +219,6 @@ export function DonorPledgesTable({
             </div>
           ),
         }),
-        columnHelper.accessor("pledgeDate", {
-          header: ({ column }) => (
-            <button
-              type="button"
-              onClick={() =>
-                column.toggleSorting(column.getIsSorted() === "asc")
-              }
-              className="inline-flex items-center font-medium hover:text-foreground"
-            >
-              {TABLE_COLUMNS.donorPledges.pledgeDate}
-              <SortIcon direction={column.getIsSorted()} />
-            </button>
-          ),
-          cell: ({ row }) => (
-            <span className="tabular-nums text-muted-foreground">
-              {formatDateIN(row.original.pledgeDate)}
-            </span>
-          ),
-        }),
         columnHelper.accessor("paidAmountPaise", {
           header: ({ column }) => (
             <div className="text-right">
@@ -483,7 +464,6 @@ export function DonorPledgesTable({
                   <TableCell className="text-right tabular-nums">
                     {formatINR(footerTotals.pledged)}
                   </TableCell>
-                  <TableCell />
                   <TableCell className="text-right tabular-nums text-emerald-700">
                     {formatINR(footerTotals.received)}
                   </TableCell>

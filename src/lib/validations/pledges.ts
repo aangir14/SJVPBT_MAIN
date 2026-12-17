@@ -85,9 +85,19 @@ export const updatePledgeFormSchema = z.object({
   pledgeDate: DATE_REQUIRED,
   dueDate: DATE_OR_EMPTY,
   notes: z.string().trim().max(2000, "Notes are too long."),
+  changeReason: z.string().trim().max(500, "Reason is too long."),
 });
 
 export type UpdatePledgeFormValues = z.infer<typeof updatePledgeFormSchema>;
+
+export const revisePledgeFormSchema = z.object({
+  operation: z.enum(["increase", "decrease", "set"]),
+  amountRupees: POSITIVE_RUPEES,
+  effectiveDate: DATE_REQUIRED,
+  reason: z.string().trim().max(500, "Reason is too long."),
+});
+
+export type RevisePledgeFormValues = z.infer<typeof revisePledgeFormSchema>;
 
 export const paymentFormSchema = z.object({
   amountRupees: POSITIVE_RUPEES,

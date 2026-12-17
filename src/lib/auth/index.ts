@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
-import { db, users } from "@/db";
+import { dbRead, users } from "@/db";
 import { isAdmin, type AuthUser } from "@/lib/permissions";
 import { hashPassword, verifyPassword } from "./password";
 import {
@@ -32,7 +32,7 @@ export async function authenticateUser(
     return null;
   }
 
-  const [user] = await db
+  const [user] = await dbRead
     .select({
       id: users.id,
       username: users.username,

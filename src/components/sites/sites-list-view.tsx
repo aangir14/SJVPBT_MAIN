@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Building2, Plus, Search } from "lucide-react";
 import { SiteStatusBadge } from "@/components/common/status-badge";
@@ -115,13 +116,18 @@ export function SitesListView({ sites, canCreate }: SitesListViewProps) {
               {filteredSites.map((site) => (
                 <TableRow
                   key={site.id}
+                  onMouseEnter={() => router.prefetch(`/sites/${site.id}`)}
                   onClick={() => router.push(`/sites/${site.id}`)}
                   className="cursor-pointer transition-colors hover:bg-muted/50"
                 >
                   <TableCell>
-                    <div className="font-medium text-foreground">
+                    <Link
+                      href={`/sites/${site.id}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="font-medium text-foreground hover:underline"
+                    >
                       {site.name}
-                    </div>
+                    </Link>
                     {site.shortDescription ? (
                       <div className="text-xs text-muted-foreground line-clamp-1">
                         {site.shortDescription}

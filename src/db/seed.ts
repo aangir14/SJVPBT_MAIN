@@ -8,6 +8,7 @@ import {
   donors,
   getDb,
   payments,
+  pledgeLogs,
   pledges,
   sites,
   users,
@@ -168,6 +169,31 @@ async function main() {
   // 3. Check if sample domain data already exists
   const [{ siteCount }] = await db.select({ siteCount: count() }).from(sites);
   if (siteCount > 0) {
+    // Ensure pledge_logs exist for any existing seeded pledges
+    const [{ logCount }] = await db
+      .select({ logCount: count() })
+      .from(pledgeLogs);
+    if (logCount === 0) {
+      const existingPledges = await db.select().from(pledges);
+      if (existingPledges.length > 0) {
+        const backfillLogs: Array<typeof pledgeLogs.$inferInsert> = [];
+        existingPledges.forEach((p, idx) => {
+          backfillLogs.push({
+            pledgeId: p.id,
+            changeType: "initial",
+            previousAmountPaise: 0,
+            newAmountPaise: p.pledgedAmountPaise,
+            deltaPaise: p.pledgedAmountPaise,
+            effectiveDate: p.pledgeDate,
+            reason: "Initial pledge commitment",
+            changedByUserId: idx % 2 === 0 ? staffUserId : adminUserId,
+          });
+        });
+        await db.insert(pledgeLogs).values(backfillLogs);
+        console.log(`Backfilled ${backfillLogs.length} initial pledge_logs.`);
+      }
+    }
+
     console.log(
       `Database already contains ${siteCount} site(s). Skipping sample data seed.`
     );
@@ -447,8 +473,23 @@ async function main() {
       await tx.insert(payments).values(paymentRows);
     }
 
+    // Create initial pledge_logs for every pledge
+    const logRows: Array<typeof pledgeLogs.$inferInsert> = insertedPledges.map(
+      (p, idx) => ({
+        pledgeId: p.id,
+        changeType: "initial",
+        previousAmountPaise: 0,
+        newAmountPaise: p.pledgedAmountPaise,
+        deltaPaise: p.pledgedAmountPaise,
+        effectiveDate: p.pledgeDate,
+        reason: "Initial pledge commitment",
+        changedByUserId: idx % 2 === 0 ? staffUserId : adminUserId,
+      })
+    );
+    await tx.insert(pledgeLogs).values(logRows);
+
     console.log(
-      `Seeded ${insertedSites.length} sites, ${insertedCategories.length} categories, ${insertedDonors.length} donors, ${insertedPledges.length} pledges, and ${paymentRows.length} payments.`
+      `Seeded ${insertedSites.length} sites, ${insertedCategories.length} categories, ${insertedDonors.length} donors, ${insertedPledges.length} pledges, ${logRows.length} pledge logs, and ${paymentRows.length} payments.`
     );
   });
 

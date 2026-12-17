@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { AlertCircle, Check, ChevronsUpDown, Loader2, UserPlus, Users } from "lucide-react";
+import { AlertCircle, Check, ChevronsUpDown, Info, Loader2, UserPlus, Users } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,20 +34,23 @@ import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { FIELD_META } from "@/config/app";
 import { todayIST } from "@/lib/format";
+import { formatINR } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import {
   createPledgeFormSchema,
   type CreatePledgeFormValues,
 } from "@/lib/validations/pledges";
-import type { DonorOption } from "@/server/donors";
-import { createPledgeAction } from "@/server/pledges";
+import {
+  createPledgeAction,
+  type CategoryDonorOption,
+} from "@/server/pledges";
 
 interface AddPledgeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   categoryId: number;
   categoryName: string;
-  donorOptions: Array<DonorOption & { alreadyPledgedInCategory: boolean }>;
+  donorOptions: CategoryDonorOption[];
 }
 
 export function AddPledgeDialog(props: AddPledgeDialogProps) {
@@ -225,7 +228,6 @@ function AddPledgeDialogBody({
                               <CommandItem
                                 key={donor.id}
                                 value={searchValue}
-                                disabled={donor.alreadyPledgedInCategory}
                                 onSelect={() => {
                                   field.onChange(String(donor.id));
                                   setDonorPopoverOpen(false);
@@ -252,9 +254,9 @@ function AddPledgeDialogBody({
                                     </span>
                                   </div>
                                 </div>
-                                {donor.alreadyPledgedInCategory ? (
-                                  <span className="shrink-0 text-[11px] text-muted-foreground">
-                                    Already pledged
+                                {donor.existingPledgedAmountPaise !== null ? (
+                                  <span className="shrink-0 text-[11px] text-amber-700 font-medium tabular-nums">
+                                    Current: {formatINR(donor.existingPledgedAmountPaise)}
                                   </span>
                                 ) : null}
                               </CommandItem>
@@ -271,6 +273,20 @@ function AddPledgeDialogBody({
               <p className="text-xs text-destructive">
                 {errors.existingDonorId.message}
               </p>
+            ) : null}
+            {selectedDonor?.existingPledgedAmountPaise !== null &&
+            selectedDonor?.existingPledgedAmountPaise !== undefined ? (
+              <Alert className="border-sky-200 bg-sky-50 text-sky-900">
+                <Info className="h-4 w-4 text-sky-700" />
+                <AlertDescription className="text-xs">
+                  This donor already has a pledge of{" "}
+                  <strong>
+                    {formatINR(selectedDonor.existingPledgedAmountPaise)}
+                  </strong>{" "}
+                  in {categoryName}. Saving will add this new promise to their
+                  existing commitment and record it in Pledge Logs.
+                </AlertDescription>
+              </Alert>
             ) : null}
           </div>
         ) : (

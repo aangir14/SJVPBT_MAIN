@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { db, donationCategories, sites } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireAdminUser } from "@/lib/auth";
+import { invalidateCategoryCaches } from "@/lib/cache";
 import { rupeesToPaise } from "@/lib/money";
 import {
   assertPermission,
@@ -76,6 +77,7 @@ export async function createCategoryAction(
       return inserted;
     });
 
+    invalidateCategoryCaches({ siteId, categoryId: created.id });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     return { success: true, data: { id: created.id } };
@@ -150,6 +152,7 @@ export async function updateCategoryAction(
       return existing.siteId;
     });
 
+    invalidateCategoryCaches({ siteId, categoryId });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     revalidatePath(`/sites/${siteId}/categories/${categoryId}`);
@@ -203,6 +206,7 @@ export async function softDeleteCategoryAction(
       return existing.siteId;
     });
 
+    invalidateCategoryCaches({ siteId, categoryId });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     return { success: true, data: { siteId } };

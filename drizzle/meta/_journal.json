@@ -8,6 +8,13 @@
       "when": 1797506295143,
       "tag": "0000_tricky_franklin_storm",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797515431540,
+      "tag": "0001_woozy_greymalkin",
+      "breakpoints": true
     }
   ]
 }

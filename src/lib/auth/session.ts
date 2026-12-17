@@ -1,8 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
+import { cache } from "react";
 import { and, eq, gt } from "drizzle-orm";
+import { unstable_cache, updateTag } from "next/cache";
 import { cookies } from "next/headers";
 import { APP_CONFIG } from "@/config/app";
-import { db, sessions, users } from "@/db";
+import { db, dbRead, sessions, users } from "@/db";
+import { CACHE_TAGS, SESSION_CACHE_TTL_SECONDS } from "@/lib/cache";
 import type { AuthUser } from "@/lib/permissions";
 
 /**
@@ -21,6 +24,58 @@ function getSessionExpiry(): Date {
   const expires = new Date();
   expires.setDate(expires.getDate() + APP_CONFIG.sessionDurationDays);
   return expires;
+}
+
+interface CachedSessionRecord {
+  user: AuthUser;
+  expiresAtMs: number;
+}
+
+async function fetchSessionRecord(
+  tokenHash: string
+): Promise<CachedSessionRecord | null> {
+  return unstable_cache(
+    async (): Promise<CachedSessionRecord | null> => {
+      const now = new Date();
+      const [row] = await dbRead
+        .select({
+          id: users.id,
+          username: users.username,
+          displayName: users.displayName,
+          role: users.role,
+          expiresAt: sessions.expiresAt,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .where(
+          and(
+            eq(sessions.tokenHash, tokenHash),
+            gt(sessions.expiresAt, now),
+            eq(users.isActive, true)
+          )
+        )
+        .limit(1);
+
+      if (!row) {
+        return null;
+      }
+
+      return {
+        user: {
+          id: row.id,
+          username: row.username,
+          displayName: row.displayName,
+          role: row.role,
+        },
+        expiresAtMs: row.expiresAt.getTime(),
+      };
+    },
+    ["session-user", tokenHash],
+    {
+      revalidate: SESSION_CACHE_TTL_SECONDS,
+      tags: [CACHE_TAGS.session(tokenHash)],
+    }
+  )();
 }
 
 /**
@@ -49,8 +104,10 @@ export async function createSession(userId: number): Promise<void> {
 
 /**
  * Reads the session cookie and returns the authenticated active user, or null.
+ * Wrapped in React `cache()` so multiple calls in the same request (layout + page + queries)
+ * only execute once, and backed by a 60s Data Cache to avoid hitting Neon on every click.
  */
-export async function getSessionUser(): Promise<AuthUser | null> {
+export const getSessionUser = cache(async (): Promise<AuthUser | null> => {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(APP_CONFIG.sessionCookieName)?.value;
   if (!rawToken) {
@@ -58,31 +115,16 @@ export async function getSessionUser(): Promise<AuthUser | null> {
   }
 
   const tokenHash = hashSessionToken(rawToken);
-  const now = new Date();
+  const record = await fetchSessionRecord(tokenHash);
+  if (!record || record.expiresAtMs <= Date.now()) {
+    return null;
+  }
 
-  const [row] = await db
-    .select({
-      id: users.id,
-      username: users.username,
-      displayName: users.displayName,
-      role: users.role,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(sessions.userId, users.id))
-    .where(
-      and(
-        eq(sessions.tokenHash, tokenHash),
-        gt(sessions.expiresAt, now),
-        eq(users.isActive, true)
-      )
-    )
-    .limit(1);
-
-  return row ?? null;
-}
+  return record.user;
+});
 
 /**
- * Deletes the current session row from Postgres and clears the cookie.
+ * Deletes the current session row from Postgres, invalidates its cache tag, and clears the cookie.
  */
 export async function deleteCurrentSession(): Promise<void> {
   const cookieStore = await cookies();
@@ -91,6 +133,11 @@ export async function deleteCurrentSession(): Promise<void> {
   if (rawToken) {
     const tokenHash = hashSessionToken(rawToken);
     await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+    try {
+      updateTag(CACHE_TAGS.session(tokenHash));
+    } catch {
+      // Safe no-op if called outside a Server Action context.
+    }
   }
 
   cookieStore.delete(APP_CONFIG.sessionCookieName);

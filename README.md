@@ -121,14 +121,15 @@ src/
     app.ts                                # Centralized app title, labels, statuses, FIELD_META, TABLE_COLUMNS
     site-sections.ts                      # Site page stacked sections registry
   db/
-    index.ts                              # Lazy Neon Pool + Drizzle ORM client (transaction-capable)
-    schema.ts                             # 8 PostgreSQL tables, enums, indexes, relations
+    index.ts                              # Lazy Neon Pool (writes/tx) + Neon HTTP batch client (reads)
+    schema.ts                             # 9 PostgreSQL tables (incl. pledge_logs), enums, indexes, relations
     seed.ts                               # Idempotent seed script
   lib/
     __tests__/money.test.ts               # Unit tests for money & pledge status math
-    auth/                                 # Argon2id password hashing + hashed-token DB sessions
+    auth/                                 # Argon2id password hashing + React.cache/cached DB sessions
     validations/                          # Shared client/server Zod schemas
     audit.ts                              # writeAuditLog() helper
+    cache.ts                              # Cache tags, TTLs, and updateTag invalidation helpers
     format.ts                             # DD/MM/YYYY & Asia/Kolkata date formatters
     money.ts                              # Integer paise conversions, formatINR, balance & status math
     permissions.ts                        # Role checks (admin vs staff)
@@ -179,7 +180,8 @@ Because field lists will evolve after client feedback, labels and structures are
 - **Category Permissions:** Creating, editing, and soft-deleting sites and categories are restricted to `admin` users; `staff` users can add/edit donors, pledges, and installments, and view printable receipts, while `void` and soft-delete actions remain `admin`-only.
 - **Outstanding & Totals Consistency:** Outstanding balance per pledge is `max(0, pledged - paid)`. Category and Site outstanding totals sum per-pledge balances so Site totals, Category stat tiles, and Donor Table footer totals match exactly even if individual pledges are overpaid.
 - **Soft Deletes & Voids:** `sites`, `donation_categories`, `donors`, `pledges`, and `payments` all include `deleted_at`, and `payments` also has `voided_at` / `void_reason`. All financial totals exclude both soft-deleted rows and voided payments. Voided installments stay visibly marked as `Voided` in the Pledge Drawer table for transparency.
-- **Active Pledge Uniqueness:** A partial unique index (`pledges_category_donor_active_idx`) enforces at most one active (non-deleted) pledge per donor per category.
+- **Active Pledge Uniqueness & Revisions:** A partial unique index (`pledges_category_donor_active_idx`) enforces one consolidated active pledge row per donor per category. Additional commitments or reductions are added onto that pledge and recorded chronologically in `pledge_logs` (shown inside the Pledge Detail drawer).
+- **Zero-Cost Caching & Neon Optimization:** Read queries use `drizzle-orm/neon-http` (`dbRead.batch`) wrapped in Next.js Data Cache (`unstable_cache`, 120s TTL for pages, 60s TTL + `React.cache` for sessions), and mutations immediately call `updateTag()` for read-your-own-writes.
 - **Next.js `cacheComponents`:** Disabled in `next.config.ts` so authenticated Server Components can read `cookies()` and query live database state directly.
 - **Extra Dependencies Added Beyond Core Stack:**
   - `ws` & `@types/ws`: required by `@neondatabase/serverless` `Pool` for WebSocket connections and interactive transactions in Node.js.
