@@ -47,8 +47,16 @@ export function LoginForm() {
   };
 
   return (
-    <form onSubmit={event => void handleSubmit(onSubmit)(event)} className="space-y-4" noValidate>
-      {slow && <p role="status">The server may take up to a minute to start, please wait</p>}
+    <form
+      onSubmit={(event) => void handleSubmit(onSubmit)(event)}
+      className="space-y-4"
+      noValidate
+    >
+      {slow && (
+        <p role="status">
+          The server may take up to a minute to start, please wait
+        </p>
+      )}
       {serverError ? (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />

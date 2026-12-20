@@ -47,6 +47,7 @@ export async function logoutAction() {
 export async function changePasswordAction(form: FormData) {
   const user = await requireUser("account");
   const session = await getSession();
+  if (!(form instanceof FormData)) redirect("/change-password?error=invalid");
   const input = z
     .object({
       current: z.string().min(1).max(256),

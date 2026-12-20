@@ -30,6 +30,6 @@ pg_restore --list "$DUMP_FILE" >/dev/null
 pg_restore --exit-on-error --no-owner --no-privileges --single-transaction \
   --dbname="$TEST_DATABASE_URL" "$DUMP_FILE"
 actual=$(psql "${psql_args[@]}" -d "$TEST_DATABASE_URL" -c "$query")
-actual=$(printf '%s' "$actual" | tr -d '\\r')
+actual="${actual%$'\r'}"
 [[ $expected == "$actual" ]] || { echo 'Restore counts differ' >&2; exit 1; }
 echo 'Restore verified for all four tables.'

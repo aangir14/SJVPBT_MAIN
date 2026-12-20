@@ -18,7 +18,14 @@ export type AuditAction =
   | "export";
 
 export type AuditEntityType =
-  "user" | "export" | "site" | "category" | "donor" | "pledge" | "payment";
+  | "user"
+  | "export"
+  | "site"
+  | "category"
+  | "donor"
+  | "pledge"
+  | "pledge_log"
+  | "payment";
 
 export interface WriteAuditLogInput {
   userId: number | null;

@@ -75,6 +75,7 @@ export async function signIn(username: string, password: string) {
   const { SESSION_IDLE_MINUTES: idle, SESSION_ABSOLUTE_HOURS: absolute } =
     runtimeEnv();
   const token = randomBytes(32).toString("base64url");
+  const old = (await cookies()).get(cookieName)?.value;
   const h = await headers();
   const result = await transaction(async (tx) => {
     await tx.insert(loginAttempts).values({ username }).onConflictDoNothing();
@@ -126,6 +127,7 @@ export async function signIn(username: string, password: string) {
       .delete(sessions)
       .where(
         or(
+          old ? eq(sessions.tokenHash, digest(old)) : undefined,
           lt(sessions.absoluteExpiresAt, weekAgo),
           lt(sessions.revokedAt, weekAgo),
           lt(sessions.lastSeenAt, new Date(+weekAgo - idle * 60000)),

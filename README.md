@@ -1,4 +1,4 @@
-# Derasar Donation Tracker (v0 Demo)
+# Derasar Donation Tracker
 
 An internal donation-tracking web application built to replace paper registers for Jain derasar (temple) trust staff. Designed for 2–3 staff members working concurrently, with a calm, light-themed UI and centralized configuration so field lists and labels can be updated easily after client review.
 
@@ -10,65 +10,19 @@ An internal donation-tracking web application built to replace paper registers f
 - **Styling & UI:** Tailwind CSS v4 + shadcn/ui (Radix Nova)
 - **Tables:** TanStack Table (`@tanstack/react-table` v9)
 - **Forms & Validation:** `react-hook-form` + `@hookform/resolvers` + `zod` (shared schemas between client and server)
-- **Database & ORM:** Neon Postgres + Drizzle ORM (`drizzle-orm/neon-serverless` with WebSocket `Pool` for interactive transactions) + `drizzle-kit`
+- **Database & ORM:** Neon Postgres + Drizzle ORM (`drizzle-orm/node-postgres` with verified TLS `pg.Pool` for interactive transactions) + `drizzle-kit`
 - **Auth & Hashing:** `@node-rs/argon2` (Argon2id password hashing) + DB-backed httpOnly cookie sessions
 - **Testing:** Vitest
 
 ---
 
-## Getting Started (from a clean clone)
+## Getting started
 
-### 1. Prerequisites
+Use Node 22.18+ or 24 LTS and run `npm ci`. Copy `.env.example` to `.env.local`. Follow [database setup and grants](docs/DB.md) before connecting. Set the two timeouts to 120 minutes and 24 hours. Use the pooled app_runtime URL at runtime, and a direct owner URL only for administrative scripts.
 
-- Node.js 22+ and npm
-- A [Neon](https://neon.tech/) Postgres database (both the **pooled** and **unpooled/direct** connection strings)
+For a disposable development database only, allow-list its direct hostname in SEED_ALLOWED_HOST. Set private seed credentials and run `npm run db:seed`. Sample records and a staff account are created. Sign in as the admin, replace the temporary password and reset the test staff password if needed. Production bootstrap is separate and documented in DB.md.
 
-### 2. Install dependencies
-
-```bash
-npm install
-```
-
-### 3. Configure environment variables
-
-Copy `.env.example` to `.env.local` (already created in this workspace) and fill in the values:
-
-```env
-DATABASE_URL="postgresql://user:pass@ep-xxx-pooler.region.aws.neon.tech/neondb?sslmode=require"
-DATABASE_URL_UNPOOLED="postgresql://user:pass@ep-xxx.region.aws.neon.tech/neondb?sslmode=require"
-SEED_ADMIN_USERNAME="admin"
-SEED_ADMIN_PASSWORD="your-strong-password"
-```
-
-- `DATABASE_URL` (pooled) is used by the Next.js server at runtime.
-- `DATABASE_URL_UNPOOLED` (direct) is used by `drizzle-kit` for schema migrations.
-
-### 4. Apply database migrations
-
-```bash
-npm run db:migrate
-```
-
-### 5. Seed users and sample data
-
-```bash
-npm run db:seed
-```
-
-This creates:
-- The `admin` account from `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD`
-- One `staff` demo account (credentials printed in the console)
-- 2 placeholder sites, 6 donation categories (5 on Site 1, 1 on Site 2), 40 neutral fake donors, 45 pledges across mixed states (`pending`, `partial`, `completed`, `overdue`), and 61 sample installments.
-
-### 6. Start the development server
-
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
-
----
+Start locally with `npm run dev`. See [security and test evidence](SECURITY.md), [backup setup](docs/BACKUP.md) and the [recovery runbook](docs/RESTORE.md).
 
 ## Available Scripts
 
@@ -79,9 +33,9 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run start` | Start production server |
 | `npm run lint` | Run ESLint |
 | `npm run typecheck` | Generate Next.js route types and run `tsc --noEmit` |
-| `npm test` | Run Vitest unit tests (money helpers, paid/balance, pledge status) |
+| `npm test` | Run Vitest unit tests (security, database retries and financial logic) |
 | `npm run db:generate` | Generate SQL migrations from `src/db/schema.ts` |
-| `npm run db:migrate` | Apply pending migrations to Neon Postgres (`DATABASE_URL_UNPOOLED`) |
+| `npm run db:migrate` | Apply migrations and reapply grants (`DATABASE_URL_UNPOOLED`) |
 | `npm run db:seed` | Seed admin, demo staff, and sample data |
 | `npm run db:studio` | Open Drizzle Studio to inspect database tables |
 
@@ -98,7 +52,7 @@ src/
     (public)/page.tsx                     # Public landing page (/)
     login/page.tsx                        # Staff/Admin login page (/login)
     (app)/                                # Authenticated route group (requires session)
-      layout.tsx                          # Top bar shell + requireAuth()
+      layout.tsx                          # Top bar shell + requireUser()
       loading.tsx / error.tsx / not-found.tsx
       sites/
         page.tsx                          # Sites list (/sites)
@@ -121,15 +75,14 @@ src/
     app.ts                                # Centralized app title, labels, statuses, FIELD_META, TABLE_COLUMNS
     site-sections.ts                      # Site page stacked sections registry
   db/
-    index.ts                              # Lazy Neon Pool (writes/tx) + Neon HTTP batch client (reads)
-    schema.ts                             # 9 PostgreSQL tables (incl. pledge_logs), enums, indexes, relations
+    index.ts                              # Singleton pg pool, retries and transactions
+    schema.ts                             # 10 PostgreSQL tables (incl. pledge_logs), enums, indexes, relations
     seed.ts                               # Idempotent seed script
   lib/
     __tests__/money.test.ts               # Unit tests for money & pledge status math
-    auth/                                 # Argon2id password hashing + React.cache/cached DB sessions
+    auth/                                 # Argon2id password hashing + request-scoped DB session checks
     validations/                          # Shared client/server Zod schemas
     audit.ts                              # writeAuditLog() helper
-    cache.ts                              # Cache tags, TTLs, and updateTag invalidation helpers
     format.ts                             # DD/MM/YYYY & Asia/Kolkata date formatters
     money.ts                              # Integer paise conversions, formatINR, balance & status math
     permissions.ts                        # Role checks (admin vs staff)
@@ -158,7 +111,7 @@ Because field lists will evolve after client feedback, labels and structures are
 
 3. **Generate & Apply Migration**
    - Run `npm run db:generate` to generate a new SQL migration in `drizzle/`.
-   - Inspect the generated SQL and run `npm run db:migrate` to apply it to Neon.
+   - Inspect the generated SQL, complete the pre-migration backup in [DB.md](docs/DB.md) and run `npm run db:migrate` to apply it to Neon.
 
 4. **Shared Zod Validation (`src/lib/validations/`)**
    - Add/update the field in the relevant Zod schema (`sites.ts` or `pledges.ts`). Both `react-hook-form` on the client and Server Actions on the server validate against the same schema.
@@ -181,12 +134,4 @@ Because field lists will evolve after client feedback, labels and structures are
 - **Outstanding & Totals Consistency:** Outstanding balance per pledge is `max(0, pledged - paid)`. Category and Site outstanding totals sum per-pledge balances so Site totals, Category stat tiles, and Donor Table footer totals match exactly even if individual pledges are overpaid.
 - **Soft Deletes & Voids:** `sites`, `donation_categories`, `donors`, `pledges`, and `payments` all include `deleted_at`, and `payments` also has `voided_at` / `void_reason`. All financial totals exclude both soft-deleted rows and voided payments. Voided installments stay visibly marked as `Voided` in the Pledge Drawer table for transparency.
 - **Active Pledge Uniqueness & Revisions:** A partial unique index (`pledges_category_donor_active_idx`) enforces one consolidated active pledge row per donor per category. Additional commitments or reductions are added onto that pledge and recorded chronologically in `pledge_logs` (shown inside the Pledge Detail drawer).
-- **Zero-Cost Caching & Neon Optimization:** Read queries use `drizzle-orm/neon-http` (`dbRead.batch`) wrapped in Next.js Data Cache (`unstable_cache`, 120s TTL for pages, 60s TTL + `React.cache` for sessions), and mutations immediately call `updateTag()` for read-your-own-writes.
-- **Next.js `cacheComponents`:** Disabled in `next.config.ts` so authenticated Server Components can read `cookies()` and query live database state directly.
-- **Extra Dependencies Added Beyond Core Stack:**
-  - `ws` & `@types/ws`: required by `@neondatabase/serverless` `Pool` for WebSocket connections and interactive transactions in Node.js.
-  - `dotenv`: loads `.env.local` for `drizzle-kit` and CLI scripts (`db:seed`).
-  - `tsx`: executes TypeScript CLI scripts (`npm run db:seed`).
-  - `@hookform/resolvers`: connects Zod schemas to `react-hook-form`.
-  - `lucide-react`: icon set used by `shadcn/ui`.
-  - `vitest`: unit test runner for money and pledge status calculations.
+- Financial read models use repeatable-read snapshots. Authentication is checked on every request. No cross-request data cache is needed.

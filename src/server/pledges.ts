@@ -19,6 +19,7 @@ import { requireUser } from "@/lib/auth";
 
 import { todayIST } from "@/lib/format";
 import {
+  addPaise,
   calculatePaidAndBalance,
   calculateProgressPercent,
   derivePledgeStatus,
@@ -211,9 +212,9 @@ async function fetchCategoryPageData(
       today,
     });
 
-    totalPledgedPaise += row.pledgedAmountPaise;
-    totalReceivedPaise += paidAmountPaise;
-    totalOutstandingPaise += balancePaise;
+    totalPledgedPaise = addPaise(totalPledgedPaise, row.pledgedAmountPaise);
+    totalReceivedPaise = addPaise(totalReceivedPaise, paidAmountPaise);
+    totalOutstandingPaise = addPaise(totalOutstandingPaise, balancePaise);
 
     return {
       ...row,
@@ -374,15 +375,25 @@ export async function createPledgeAction(
             .where(eq(pledges.id, existingPledge.id))
             .returning();
 
-          await tx.insert(pledgeLogs).values({
-            pledgeId: existingPledge.id,
-            changeType: "increase",
-            previousAmountPaise: existingPledge.pledgedAmountPaise,
-            newAmountPaise: newTotalPaise,
-            deltaPaise: pledgedAmountPaise,
-            effectiveDate: data.pledgeDate,
-            reason: data.notes || "Additional pledge recorded",
-            changedByUserId: user.id,
+          const [revision] = await tx
+            .insert(pledgeLogs)
+            .values({
+              pledgeId: existingPledge.id,
+              changeType: "increase",
+              previousAmountPaise: existingPledge.pledgedAmountPaise,
+              newAmountPaise: newTotalPaise,
+              deltaPaise: pledgedAmountPaise,
+              effectiveDate: data.pledgeDate,
+              reason: data.notes || "Additional pledge recorded",
+              changedByUserId: user.id,
+            })
+            .returning();
+          await writeAuditLog(tx, {
+            userId: user.id,
+            action: "create",
+            entityType: "pledge_log",
+            entityId: revision.id,
+            after: revision,
           });
 
           await writeAuditLog(tx, {
@@ -434,15 +445,25 @@ export async function createPledgeAction(
         })
         .returning();
 
-      await tx.insert(pledgeLogs).values({
-        pledgeId: insertedPledge.id,
-        changeType: "initial",
-        previousAmountPaise: 0,
-        newAmountPaise: pledgedAmountPaise,
-        deltaPaise: pledgedAmountPaise,
-        effectiveDate: data.pledgeDate,
-        reason: data.notes || "Initial pledge commitment",
-        changedByUserId: user.id,
+      const [revision] = await tx
+        .insert(pledgeLogs)
+        .values({
+          pledgeId: insertedPledge.id,
+          changeType: "initial",
+          previousAmountPaise: 0,
+          newAmountPaise: pledgedAmountPaise,
+          deltaPaise: pledgedAmountPaise,
+          effectiveDate: data.pledgeDate,
+          reason: data.notes || "Initial pledge commitment",
+          changedByUserId: user.id,
+        })
+        .returning();
+      await writeAuditLog(tx, {
+        userId: user.id,
+        action: "create",
+        entityType: "pledge_log",
+        entityId: revision.id,
+        after: revision,
       });
 
       await writeAuditLog(tx, {
@@ -540,19 +561,29 @@ export async function revisePledgeAction(
         .where(eq(pledges.id, pledgeId))
         .returning();
 
-      await tx.insert(pledgeLogs).values({
-        pledgeId,
-        changeType,
-        previousAmountPaise,
-        newAmountPaise,
-        deltaPaise,
-        effectiveDate: data.effectiveDate,
-        reason:
-          data.reason ||
-          (changeType === "increase"
-            ? "Donor increased pledge"
-            : "Donor decreased pledge"),
-        changedByUserId: user.id,
+      const [revision] = await tx
+        .insert(pledgeLogs)
+        .values({
+          pledgeId,
+          changeType,
+          previousAmountPaise,
+          newAmountPaise,
+          deltaPaise,
+          effectiveDate: data.effectiveDate,
+          reason:
+            data.reason ||
+            (changeType === "increase"
+              ? "Donor increased pledge"
+              : "Donor decreased pledge"),
+          changedByUserId: user.id,
+        })
+        .returning();
+      await writeAuditLog(tx, {
+        userId: user.id,
+        action: "create",
+        entityType: "pledge_log",
+        entityId: revision.id,
+        after: revision,
       });
 
       await writeAuditLog(tx, {
@@ -636,15 +667,25 @@ export async function updatePledgeAction(
       const deltaPaise =
         pledgedAmountPaise - existing.pledge.pledgedAmountPaise;
       if (deltaPaise !== 0) {
-        await tx.insert(pledgeLogs).values({
-          pledgeId,
-          changeType: deltaPaise > 0 ? "increase" : "decrease",
-          previousAmountPaise: existing.pledge.pledgedAmountPaise,
-          newAmountPaise: pledgedAmountPaise,
-          deltaPaise,
-          effectiveDate: todayIST(),
-          reason: data.changeReason || "Pledge amount updated",
-          changedByUserId: user.id,
+        const [revision] = await tx
+          .insert(pledgeLogs)
+          .values({
+            pledgeId,
+            changeType: deltaPaise > 0 ? "increase" : "decrease",
+            previousAmountPaise: existing.pledge.pledgedAmountPaise,
+            newAmountPaise: pledgedAmountPaise,
+            deltaPaise,
+            effectiveDate: todayIST(),
+            reason: data.changeReason || "Pledge amount updated",
+            changedByUserId: user.id,
+          })
+          .returning();
+        await writeAuditLog(tx, {
+          userId: user.id,
+          action: "create",
+          entityType: "pledge_log",
+          entityId: revision.id,
+          after: revision,
         });
       }
 

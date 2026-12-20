@@ -1,12 +1,17 @@
 import Link from "next/link";
-import { ArrowRight, Building2, CheckCircle2, FileSpreadsheet, Layers } from "lucide-react";
+import {
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  FileSpreadsheet,
+  Layers,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { APP_CONFIG, UI_LABELS } from "@/config/app";
 import { Wake } from "@/components/auth/wake";
 
 export default function LandingPage() {
-
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-amber-50/40 via-background to-background">
       <Wake />
@@ -43,12 +48,12 @@ export default function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
-                          <Button asChild size="lg" className="gap-2">
-                <Link href="/login" prefetch={false}>
-                  {UI_LABELS.nav.login}
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
-              </Button>
+            <Button asChild size="lg" className="gap-2">
+              <Link href="/login" prefetch={false}>
+                {UI_LABELS.nav.login}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+            </Button>
           </div>
         </div>
 
@@ -86,8 +91,8 @@ export default function LandingPage() {
                 Installments & Receipt Nos.
               </h2>
               <p className="text-sm text-muted-foreground">
-                Record cash, cheque, UPI, or bank transfer installments alongside
-                manual receipt book numbers and an audit trail.
+                Record cash, cheque, UPI, or bank transfer installments
+                alongside manual receipt book numbers and an audit trail.
               </p>
             </CardContent>
           </Card>

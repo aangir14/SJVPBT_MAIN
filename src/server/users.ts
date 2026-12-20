@@ -44,6 +44,7 @@ export async function listUsers() {
 
 export async function manageUserAction(form: FormData) {
   const actor = await requireUser("users");
+  if (!(form instanceof FormData)) redirect("/admin/users?error=invalid");
   const parsed = input.safeParse(Object.fromEntries(form));
   if (!parsed.success) redirect("/admin/users?error=invalid");
   const data = parsed.data;

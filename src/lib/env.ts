@@ -31,7 +31,9 @@ export function runtimeEnv(
   if (!result.success)
     throw new Error(
       "Missing or invalid environment variables: " +
-        result.error.issues.map((issue) => issue.path.join(".")).join(", "),
+        [
+          ...new Set(result.error.issues.map((issue) => issue.path.join("."))),
+        ].join(", "),
     );
   return result.data;
 }

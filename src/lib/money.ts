@@ -12,7 +12,7 @@ export function rupeesToPaise(input: string | number): number {
   const raw = typeof input === "number" ? String(input) : input.trim();
   if (!raw || !RUPEE_PATTERN.test(raw)) {
     throw new Error(
-      `Invalid rupee amount "${String(input)}". Expected a non-negative number with up to 2 decimal places.`
+      `Invalid rupee amount "${String(input)}". Expected a non-negative number with up to 2 decimal places.`,
     );
   }
 
@@ -63,7 +63,7 @@ const inrIntegerFormatter = new Intl.NumberFormat("en-IN");
  */
 export function formatINR(
   paise: number,
-  options: { showPaise?: boolean } = {}
+  options: { showPaise?: boolean } = {},
 ): string {
   const safePaise = Number.isFinite(paise) ? Math.trunc(paise) : 0;
   const isNegative = safePaise < 0;
@@ -81,6 +81,19 @@ export function formatINR(
   return isNegative ? `-${formatted}` : formatted;
 }
 
+// Never show rounded financial totals when several individually valid rows overflow.
+export function addPaise(left: number, right: number) {
+  const total = left + right;
+  if (
+    !Number.isSafeInteger(left) ||
+    !Number.isSafeInteger(right) ||
+    !Number.isSafeInteger(total)
+  ) {
+    throw new RangeError("Amount exceeds the exact integer paise range.");
+  }
+  return total;
+}
+
 export interface PaidAndBalanceResult {
   paidPaise: number;
   balancePaise: number;
@@ -94,12 +107,9 @@ export interface PaidAndBalanceResult {
  */
 export function calculatePaidAndBalance(
   pledgedPaise: number,
-  paymentAmountsPaise: readonly number[]
+  paymentAmountsPaise: readonly number[],
 ): PaidAndBalanceResult {
-  const paidPaise = paymentAmountsPaise.reduce(
-    (sum, amount) => sum + Math.trunc(amount),
-    0
-  );
+  const paidPaise = paymentAmountsPaise.reduce(addPaise, 0);
   const safePledged = Math.max(0, Math.trunc(pledgedPaise));
   const balancePaise = Math.max(0, safePledged - paidPaise);
   const excessPaise = Math.max(0, paidPaise - safePledged);
@@ -118,7 +128,7 @@ export function calculatePaidAndBalance(
  */
 export function calculateProgressPercent(
   receivedPaise: number,
-  targetPaise: number
+  targetPaise: number,
 ): number {
   if (targetPaise <= 0 || receivedPaise <= 0) {
     return 0;

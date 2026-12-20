@@ -2,9 +2,18 @@
 import common from "./common.json";
 
 const blocked = new Set(
-  [...common, "password123", "password1234", "qwerty12345"].map((s) =>
-    s.toLowerCase(),
-  ),
+  [
+    ...common,
+    "1234567890",
+    "0123456789",
+    "12345678910",
+    "12345678901",
+    "123456789012",
+    "qwertyuiop",
+    "password123",
+    "password1234",
+    "qwerty12345",
+  ].map((s) => s.toLowerCase()),
 );
 
 export function passwordError(username: string, password: string) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addPaise,
   calculatePaidAndBalance,
   calculateProgressPercent,
   derivePledgeStatus,
@@ -97,7 +98,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 0,
         dueDate: null,
         today,
-      })
+      }),
     ).toBe("pending");
 
     expect(
@@ -106,7 +107,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 0,
         dueDate: "2026-12-17",
         today,
-      })
+      }),
     ).toBe("pending");
   });
 
@@ -117,7 +118,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 4_000_000,
         dueDate: "2026-12-31",
         today,
-      })
+      }),
     ).toBe("partial");
   });
 
@@ -128,7 +129,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 10_000_000,
         dueDate: "2026-01-01",
         today,
-      })
+      }),
     ).toBe("completed");
 
     expect(
@@ -137,7 +138,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 12_000_000,
         dueDate: "2026-01-01",
         today,
-      })
+      }),
     ).toBe("completed");
   });
 
@@ -148,7 +149,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 0,
         dueDate: "2026-12-16",
         today,
-      })
+      }),
     ).toBe("overdue");
 
     expect(
@@ -157,7 +158,7 @@ describe("derivePledgeStatus", () => {
         paidAmountPaise: 5_000_000,
         dueDate: "2026-11-01",
         today,
-      })
+      }),
     ).toBe("overdue");
   });
 
@@ -169,7 +170,14 @@ describe("derivePledgeStatus", () => {
         dueDate: "2026-11-01",
         statusOverride: "partial",
         today,
-      })
+      }),
     ).toBe("partial");
   });
+});
+
+it("refuses unsafe aggregate totals instead of rounding paise", () => {
+  expect(() => addPaise(Number.MAX_SAFE_INTEGER, 1)).toThrow(RangeError);
+  expect(() =>
+    calculatePaidAndBalance(100, [Number.MAX_SAFE_INTEGER, 2]),
+  ).toThrow(RangeError);
 });

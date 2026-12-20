@@ -1,6 +1,6 @@
 "use server";
 import { activePledge, receivedPayment } from "@/db/active";
-import { id } from "@/lib/validations/scope";
+import { id, routeScope } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
@@ -17,7 +17,11 @@ import {
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 
-import { calculatePaidAndBalance, calculateProgressPercent } from "@/lib/money";
+import {
+  addPaise,
+  calculatePaidAndBalance,
+  calculateProgressPercent,
+} from "@/lib/money";
 
 import { siteFormSchema, type SiteFormValues } from "@/lib/validations/sites";
 
@@ -137,7 +141,10 @@ export async function listSitesWithStats(): Promise<SiteWithStats[]> {
     const bucket = siteTotals.get(cat.siteId);
     if (bucket) {
       bucket.categoriesCount += 1;
-      bucket.totalTargetPaise += cat.targetAmountPaise;
+      bucket.totalTargetPaise = addPaise(
+        bucket.totalTargetPaise,
+        cat.targetAmountPaise,
+      );
     }
   }
 
@@ -153,9 +160,15 @@ export async function listSitesWithStats(): Promise<SiteWithStats[]> {
       [paid],
     );
 
-    bucket.totalPledgedPaise += pledge.pledgedAmountPaise;
-    bucket.totalReceivedPaise += paid;
-    bucket.totalOutstandingPaise += balancePaise;
+    bucket.totalPledgedPaise = addPaise(
+      bucket.totalPledgedPaise,
+      pledge.pledgedAmountPaise,
+    );
+    bucket.totalReceivedPaise = addPaise(bucket.totalReceivedPaise, paid);
+    bucket.totalOutstandingPaise = addPaise(
+      bucket.totalOutstandingPaise,
+      balancePaise,
+    );
   }
 
   return activeSites.map((site) => {
@@ -283,9 +296,9 @@ async function fetchSiteDetail(siteId: number): Promise<SiteDetailData | null> {
       [paid],
     );
 
-    agg.pledgedPaise += pledge.pledgedAmountPaise;
-    agg.receivedPaise += paid;
-    agg.outstandingPaise += balancePaise;
+    agg.pledgedPaise = addPaise(agg.pledgedPaise, pledge.pledgedAmountPaise);
+    agg.receivedPaise = addPaise(agg.receivedPaise, paid);
+    agg.outstandingPaise = addPaise(agg.outstandingPaise, balancePaise);
     agg.donorCount += 1;
   }
 
@@ -296,10 +309,13 @@ async function fetchSiteDetail(siteId: number): Promise<SiteDetailData | null> {
 
   const categoryRows: CategoryWithStats[] = categories.map((cat) => {
     const agg = categoryAgg.get(cat.id)!;
-    totalTargetPaise += cat.targetAmountPaise;
-    totalPledgedPaise += agg.pledgedPaise;
-    totalReceivedPaise += agg.receivedPaise;
-    totalOutstandingPaise += agg.outstandingPaise;
+    totalTargetPaise = addPaise(totalTargetPaise, cat.targetAmountPaise);
+    totalPledgedPaise = addPaise(totalPledgedPaise, agg.pledgedPaise);
+    totalReceivedPaise = addPaise(totalReceivedPaise, agg.receivedPaise);
+    totalOutstandingPaise = addPaise(
+      totalOutstandingPaise,
+      agg.outstandingPaise,
+    );
 
     return {
       id: cat.id,
@@ -413,7 +429,8 @@ export async function updateSiteAction(
 ): Promise<ActionResponse> {
   const user = await requireUser("sites");
   try {
-    id.parse(siteId);
+    if ((await routeScope()).site !== id.parse(siteId))
+      throw new Error("Wrong site.");
 
     const parsed = siteFormSchema.safeParse(values);
     if (!parsed.success) {
@@ -476,7 +493,8 @@ export async function softDeleteSiteAction(
 ): Promise<ActionResponse> {
   const user = await requireUser("delete");
   try {
-    id.parse(siteId);
+    if ((await routeScope()).site !== id.parse(siteId))
+      throw new Error("Wrong site.");
 
     await transaction(async (tx) => {
       const [existing] = await tx

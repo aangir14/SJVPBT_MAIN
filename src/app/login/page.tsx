@@ -16,7 +16,9 @@ import { cookies } from "next/headers";
 export default async function LoginPage() {
   const existingUser = await getSession();
   if (existingUser) {
-    redirect(existingUser.user.mustChangePassword ? "/change-password" : "/sites");
+    redirect(
+      existingUser.user.mustChangePassword ? "/change-password" : "/sites",
+    );
   }
   if ((await cookies()).has(cookieName)) redirect("/api/session/expired");
 
