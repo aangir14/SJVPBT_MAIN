@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -12,6 +12,8 @@ import { loginSchema, type LoginInput } from "@/lib/validations/auth";
 import { loginAction } from "@/server/auth";
 
 export function LoginForm() {
+  const submitting = useRef(false);
+  const [slow, setSlow] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -28,17 +30,25 @@ export function LoginForm() {
   });
 
   const onSubmit = (values: LoginInput) => {
+    if (submitting.current) return;
+    submitting.current = true;
     setServerError(null);
     startTransition(async () => {
-      const result = await loginAction(values);
-      if (result?.error) {
-        setServerError(result.error);
+      const timer = setTimeout(() => setSlow(true), 3000);
+      try {
+        const result = await loginAction(values);
+        if (result?.error) setServerError(result.error);
+      } finally {
+        clearTimeout(timer);
+        setSlow(false);
+        submitting.current = false;
       }
     });
   };
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+    <form onSubmit={event => void handleSubmit(onSubmit)(event)} className="space-y-4" noValidate>
+      {slow && <p role="status">The server may take up to a minute to start, please wait</p>}
       {serverError ? (
         <Alert variant="destructive">
           <AlertCircle className="h-4 w-4" />

@@ -64,6 +64,7 @@ export const users = pgTable("users", {
   passwordHash: text("password_hash").notNull(),
   displayName: text("display_name").notNull(),
   role: userRoleEnum("role").notNull().default("staff"),
+  mustChangePassword: boolean("must_change_password").notNull().default(true),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
@@ -74,25 +75,25 @@ export const users = pgTable("users", {
     .$onUpdate(() => new Date()),
 });
 
-export const sessions = pgTable(
-  "sessions",
-  {
-    id: serial("id").primaryKey(),
-    userId: integer("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    tokenHash: text("token_hash").notNull().unique(),
-    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow()
-      .$onUpdate(() => new Date()),
-  },
-  (table) => [index("sessions_user_id_idx").on(table.userId)]
-);
+export const sessions = pgTable("sessions", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  absoluteExpiresAt: timestamp("absolute_expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  ip: text("ip"),
+  userAgent: text("user_agent"),
+}, t => [index("sessions_user_id_idx").on(t.userId)]);
+
+// One lockable row per username serializes concurrent attempts, including unknown users.
+export const loginAttempts = pgTable("login_attempts", {
+  username: text("username").primaryKey(),
+  attemptedAt: timestamp("attempted_at", { withTimezone: true }).notNull().defaultNow(),
+  failures: jsonb("failures").$type<number[]>().notNull().default([]),
+  lockedUntil: timestamp("locked_until", { withTimezone: true }),
+}, t => [index("login_attempts_username_time_idx").on(t.username, t.attemptedAt)]);
 
 export const sites = pgTable("sites", {
   id: serial("id").primaryKey(),

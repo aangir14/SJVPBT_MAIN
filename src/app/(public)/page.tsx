@@ -3,22 +3,22 @@ import { ArrowRight, Building2, CheckCircle2, FileSpreadsheet, Layers } from "lu
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { APP_CONFIG, UI_LABELS } from "@/config/app";
-import { getSessionUser } from "@/lib/auth";
+import { Wake } from "@/components/auth/wake";
 
-export default async function LandingPage() {
-  const sessionUser = await getSessionUser();
+export default function LandingPage() {
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-amber-50/40 via-background to-background">
+      <Wake />
       <header className="border-b bg-background/80 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-5xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-2 font-semibold text-foreground">
             <Building2 className="h-5 w-5 text-primary" />
             <span>{APP_CONFIG.name}</span>
           </div>
-          <Button asChild size="sm" variant={sessionUser ? "default" : "outline"}>
-            <Link href={sessionUser ? "/sites" : "/login"}>
-              {sessionUser ? "Open Register" : UI_LABELS.nav.login}
+          <Button asChild size="sm" variant="outline">
+            <Link href="/login" prefetch={false}>
+              {UI_LABELS.nav.login}
             </Link>
           </Button>
         </div>
@@ -43,21 +43,12 @@ export default async function LandingPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-2">
-            {sessionUser ? (
-              <Button asChild size="lg" className="gap-2">
-                <Link href="/sites">
-                  Continue to Sites
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
-              </Button>
-            ) : (
-              <Button asChild size="lg" className="gap-2">
-                <Link href="/login">
+                          <Button asChild size="lg" className="gap-2">
+                <Link href="/login" prefetch={false}>
                   {UI_LABELS.nav.login}
                   <ArrowRight className="h-4 w-4" />
                 </Link>
               </Button>
-            )}
           </div>
         </div>
 

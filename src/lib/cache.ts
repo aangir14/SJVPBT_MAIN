@@ -6,7 +6,7 @@ export const CACHE_TAGS = {
   category: (categoryId: number) => `category:${categoryId}`,
   donors: "donors",
   pledge: (pledgeId: number) => `pledge:${pledgeId}`,
-  session: (tokenHash: string) => `session:${tokenHash}`,
+
 } as const;
 
 /**
@@ -14,7 +14,7 @@ export const CACHE_TAGS = {
  * for read-your-own-writes while keeping normal page browsing free of Neon hits.
  */
 export const DATA_CACHE_TTL_SECONDS = 120;
-export const SESSION_CACHE_TTL_SECONDS = 60;
+
 
 export function invalidateSiteCaches(siteId?: number): void {
   updateTag(CACHE_TAGS.sites);

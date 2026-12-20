@@ -1,144 +1,79 @@
+import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { cache } from "react";
-import { and, eq, gt } from "drizzle-orm";
-import { unstable_cache, updateTag } from "next/cache";
-import { cookies } from "next/headers";
-import { APP_CONFIG } from "@/config/app";
-import { db, dbRead, sessions, users } from "@/db";
-import { CACHE_TAGS, SESSION_CACHE_TTL_SECONDS } from "@/lib/cache";
-import type { AuthUser } from "@/lib/permissions";
+import { and, eq, isNull, lt, sql, or } from "drizzle-orm";
+import { cookies, headers } from "next/headers";
+import { db, dbRead, loginAttempts, sessions, users } from "@/db";
+import { writeAuditLog } from "../audit";
+import { failedAttempt, sessionValid } from "./policy";
+import { verifyPassword } from "./password";
 
-/**
- * Generates a cryptographically random 256-bit token (64 hex characters).
- * Only the SHA-256 hash of this token is stored in the database.
- */
-function generateSessionToken(): string {
-  return randomBytes(32).toString("hex");
+const production = process.env.NODE_ENV === "production";
+export const cookieName = production ? "__Host-sid" : "sid";
+const options = { httpOnly: true, secure: production, sameSite: "lax", path: "/" } as const;
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
+const dummy = "$argon2id$v=19$m=19456,t=2,p=1$Y05NZZsYmN+FtfZpQBlJ1A$CLD14vX+KClCVtPscuSw+7onlmWEMIEOCjdCAOjpQv8";
+const idle = Number(process.env.SESSION_IDLE_MINUTES || 120);
+const absolute = Number(process.env.SESSION_ABSOLUTE_HOURS || 24);
+
+export async function clearCookie() {
+  (await cookies()).set(cookieName, "", { ...options, maxAge: 0 });
 }
 
-function hashSessionToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
-}
-
-function getSessionExpiry(): Date {
-  const expires = new Date();
-  expires.setDate(expires.getDate() + APP_CONFIG.sessionDurationDays);
-  return expires;
-}
-
-interface CachedSessionRecord {
-  user: AuthUser;
-  expiresAtMs: number;
-}
-
-async function fetchSessionRecord(
-  tokenHash: string
-): Promise<CachedSessionRecord | null> {
-  return unstable_cache(
-    async (): Promise<CachedSessionRecord | null> => {
-      const now = new Date();
-      const [row] = await dbRead
-        .select({
-          id: users.id,
-          username: users.username,
-          displayName: users.displayName,
-          role: users.role,
-          expiresAt: sessions.expiresAt,
-        })
-        .from(sessions)
-        .innerJoin(users, eq(sessions.userId, users.id))
-        .where(
-          and(
-            eq(sessions.tokenHash, tokenHash),
-            gt(sessions.expiresAt, now),
-            eq(users.isActive, true)
-          )
-        )
-        .limit(1);
-
-      if (!row) {
-        return null;
-      }
-
-      return {
-        user: {
-          id: row.id,
-          username: row.username,
-          displayName: row.displayName,
-          role: row.role,
-        },
-        expiresAtMs: row.expiresAt.getTime(),
-      };
-    },
-    ["session-user", tokenHash],
-    {
-      revalidate: SESSION_CACHE_TTL_SECONDS,
-      tags: [CACHE_TAGS.session(tokenHash)],
-    }
-  )();
-}
-
-/**
- * Creates a persistent session in Postgres and writes the raw token to an httpOnly cookie.
- */
-export async function createSession(userId: number): Promise<void> {
-  const rawToken = generateSessionToken();
-  const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = getSessionExpiry();
-
-  await db.insert(sessions).values({
-    userId,
-    tokenHash,
-    expiresAt,
-  });
-
-  const cookieStore = await cookies();
-  cookieStore.set(APP_CONFIG.sessionCookieName, rawToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    expires: expiresAt,
-  });
-}
-
-/**
- * Reads the session cookie and returns the authenticated active user, or null.
- * Wrapped in React `cache()` so multiple calls in the same request (layout + page + queries)
- * only execute once, and backed by a 60s Data Cache to avoid hitting Neon on every click.
- */
-export const getSessionUser = cache(async (): Promise<AuthUser | null> => {
-  const cookieStore = await cookies();
-  const rawToken = cookieStore.get(APP_CONFIG.sessionCookieName)?.value;
-  if (!rawToken) {
-    return null;
+// React deduplicates within one render only. No cross-request session cache.
+export const getSession = cache(async () => {
+  const token = (await cookies()).get(cookieName)?.value;
+  if (!token || !/^[\w-]{43}$/.test(token)) return null;
+  const [row] = await dbRead.select({
+    id: sessions.id, revokedAt: sessions.revokedAt, lastSeenAt: sessions.lastSeenAt,
+    absoluteExpiresAt: sessions.absoluteExpiresAt, isActive: users.isActive,
+    user: { id: users.id, role: users.role, username: users.username,
+      displayName: users.displayName, mustChangePassword: users.mustChangePassword },
+  }).from(sessions).innerJoin(users, eq(users.id, sessions.userId))
+    .where(eq(sessions.tokenHash, digest(token)));
+  const now = Date.now();
+  if (!row || !sessionValid(row, now, idle)) return null;
+  if (now - row.lastSeenAt.getTime() >= 60_000) {
+    await db.update(sessions).set({ lastSeenAt: new Date(now) })
+      .where(and(eq(sessions.id, row.id), eq(sessions.lastSeenAt, row.lastSeenAt), isNull(sessions.revokedAt)));
   }
-
-  const tokenHash = hashSessionToken(rawToken);
-  const record = await fetchSessionRecord(tokenHash);
-  if (!record || record.expiresAtMs <= Date.now()) {
-    return null;
-  }
-
-  return record.user;
+  return { id: row.id, user: row.user };
 });
 
-/**
- * Deletes the current session row from Postgres, invalidates its cache tag, and clears the cookie.
- */
-export async function deleteCurrentSession(): Promise<void> {
-  const cookieStore = await cookies();
-  const rawToken = cookieStore.get(APP_CONFIG.sessionCookieName)?.value;
-
-  if (rawToken) {
-    const tokenHash = hashSessionToken(rawToken);
-    await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
-    try {
-      updateTag(CACHE_TAGS.session(tokenHash));
-    } catch {
-      // Safe no-op if called outside a Server Action context.
+export async function signIn(username: string, password: string) {
+  const token = randomBytes(32).toString("base64url");
+  const h = await headers();
+  const result = await db.transaction(async tx => {
+    await tx.insert(loginAttempts).values({ username }).onConflictDoNothing();
+    const match = eq(loginAttempts.username, username);
+    const [attempt] = await tx.select().from(loginAttempts).where(match).for("update");
+    const [user] = await tx.select().from(users).where(sql`lower(${users.username}) = ${username}`).for("update");
+    const now = new Date();
+    const actor = { userId: user?.id ?? null, entityId: user?.id ?? 0, entityType: "user" as const };
+    const locked = attempt.lockedUntil && attempt.lockedUntil > now;
+    if (locked || !await verifyPassword(user?.passwordHash ?? dummy, password) || !user?.isActive) {
+      if (!locked) {
+        const next = failedAttempt(attempt.failures, +now);
+        await tx.update(loginAttempts).set({ ...next, attemptedAt: now }).where(match);
+        if (next.lockedUntil) await writeAuditLog(tx, { ...actor, action: "lockout", after: { username, until: next.lockedUntil } });
+      }
+      await writeAuditLog(tx, { ...actor, action: "login_failure", after: { username, locked: !!locked } });
+      return null;
     }
-  }
-
-  cookieStore.delete(APP_CONFIG.sessionCookieName);
+    const weekAgo = new Date(+now - 7 * 86400000);
+    await tx.delete(sessions).where(or(lt(sessions.absoluteExpiresAt, weekAgo),
+      lt(sessions.revokedAt, weekAgo), lt(sessions.lastSeenAt, new Date(+weekAgo - idle * 60000))));
+    await tx.update(loginAttempts).set({ failures: [], lockedUntil: null, attemptedAt: now }).where(match);
+    await tx.delete(loginAttempts).where(lt(loginAttempts.attemptedAt, new Date(+now - 30 * 86400000)));
+    await tx.insert(sessions).values({
+      userId: user.id, tokenHash: digest(token), lastSeenAt: now, createdAt: now,
+      absoluteExpiresAt: new Date(+now + absolute * 3600000),
+      ip: h.get("x-forwarded-for")?.split(",")[0].trim().slice(0, 64),
+      userAgent: h.get("user-agent")?.slice(0, 512),
+    });
+    await writeAuditLog(tx, { ...actor, action: "login_success" });
+    return user.mustChangePassword ? "/change-password" : "/sites";
+  });
+  if (result) (await cookies()).set(cookieName, token, options);
+  return result;
 }

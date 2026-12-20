@@ -1,8 +1,11 @@
 import { auditLogs, type DbClient } from "@/db";
 
-export type AuditAction = "create" | "update" | "soft_delete" | "void";
+export type AuditAction = "create" | "update" | "soft_delete" | "void"
+  | "login_success" | "login_failure" | "lockout" | "logout"
+  | "password_change" | "password_reset" | "role_change" | "deactivate" | "reactivate" | "export";
 
 export type AuditEntityType =
+  | "user" | "export"
   | "site"
   | "category"
   | "donor"
@@ -10,7 +13,7 @@ export type AuditEntityType =
   | "payment";
 
 export interface WriteAuditLogInput {
-  userId: number;
+  userId: number | null;
   action: AuditAction;
   entityType: AuditEntityType;
   entityId: number;

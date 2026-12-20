@@ -10,13 +10,15 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { APP_CONFIG } from "@/config/app";
-import { getSessionUser } from "@/lib/auth";
+import { getSession, cookieName } from "@/lib/auth/session";
+import { cookies } from "next/headers";
 
 export default async function LoginPage() {
-  const existingUser = await getSessionUser();
+  const existingUser = await getSession();
   if (existingUser) {
-    redirect("/sites");
+    redirect(existingUser.user.mustChangePassword ? "/change-password" : "/sites");
   }
+  if ((await cookies()).has(cookieName)) redirect("/api/session/expired");
 
   return (
     <div className="min-h-screen bg-muted/30 flex flex-col items-center justify-center px-4 py-12">

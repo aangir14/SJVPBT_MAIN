@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { passwordError } from "../lib/auth/policy";
 import dotenv from "dotenv";
 import { count, eq } from "drizzle-orm";
 import type { PaymentMode } from "../config/app";
@@ -18,7 +20,7 @@ dotenv.config({ path: ".env.local" });
 dotenv.config();
 
 const STAFF_DEMO_USERNAME = "staff";
-const STAFF_DEMO_PASSWORD = "StaffDemo@2026";
+
 
 const DONOR_FIRST_NAMES = [
   "Aarav",
@@ -106,6 +108,8 @@ async function main() {
   }
 
   const adminUsername = adminUsernameRaw.toLowerCase();
+  const problem = passwordError(adminUsername, adminPassword);
+  if (problem) throw new Error(problem);
   const db = getDb();
 
   console.log("Seeding users...");
@@ -149,7 +153,7 @@ async function main() {
     staffUserId = existingStaff.id;
     console.log(`Staff user "${STAFF_DEMO_USERNAME}" already exists.`);
   } else {
-    const staffPasswordHash = await hashPassword(STAFF_DEMO_PASSWORD);
+    const staffPasswordHash = await hashPassword(randomBytes(32).toString("base64url"));
     const [insertedStaff] = await db
       .insert(users)
       .values({
@@ -163,7 +167,7 @@ async function main() {
     staffUserId = insertedStaff.id;
     console.log("Created staff user:");
     console.log(`  Username: ${STAFF_DEMO_USERNAME}`);
-    console.log(`  Password: ${STAFF_DEMO_PASSWORD}`);
+    console.log("Reset the staff password from the admin page before use.");
   }
 
   // 3. Check if sample domain data already exists

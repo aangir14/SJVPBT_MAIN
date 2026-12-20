@@ -46,6 +46,13 @@ export function AppHeader({ user }: AppHeaderProps) {
             </Badge>
           </div>
 
+          <details className="relative text-sm">
+            <summary className="cursor-pointer">Account</summary>
+            <div className="absolute right-0 mt-2 grid min-w-44 gap-3 rounded-lg border bg-card p-4 shadow">
+              <Link href="/change-password">Change password</Link>
+              {user.role === "admin" && <Link href="/admin/users">Users</Link>}
+            </div>
+          </details>
           <form action={logoutAction}>
             <Button
               type="submit"

@@ -19,8 +19,7 @@ export const APP_CONFIG = {
   },
   dateLocale: "en-IN",
   timeZone: "Asia/Kolkata",
-  sessionCookieName: "dt_session",
-  sessionDurationDays: 7,
+
   pagination: {
     defaultPageSize: 15,
   },

@@ -5,6 +5,7 @@ export interface AuthUser {
   username: string;
   displayName: string;
   role: UserRole;
+  mustChangePassword: boolean;
 }
 
 export function isAdmin(user: Pick<AuthUser, "role">): boolean {
