@@ -4,10 +4,18 @@
 
 Use a trusted encrypted workstation with Bash, Python 3, PostgreSQL 18 client tools, age and rclone. Never decrypt in CI. Test in a new disposable Neon project that has an empty database, using the owner. A local restore may be safer if the data cannot leave its jurisdiction. The source and destination must have distinct endpoint hostnames. The guard cannot identify every DNS alias. Double-check project IDs and hosts before running anything.
 
-Configure a read-only local rclone S3 remote named recovery for the chosen bucket. For R2 use Cloudflare, the account S3 endpoint and region auto. For B2 use Other, the bucket's S3 endpoint and its region, with a separate download key. Keep credentials private. Set DATABASE_URL to the production pooled URL, RESTORE_DATABASE_URL to the new direct owner URL and AGE_KEY_FILE to the matching private identity path. Use sslmode=verify-full on both and no query options beyond sslmode and channel_binding. Provide a trusted SSL root for libpq, e.g. PGSSLROOTCERT=system. Use a private shell without history or tracing. For a lost source use the original host in the production guard URL with placeholder credentials.
+Use separate **read-only** download keys in a private shell. The drill configures rclone through environment variables only and ignores saved remotes. Export the variables for your chosen source.
+
+- For Tigris set `TIGRIS_ENDPOINT=https://t3.storage.dev`, `TIGRIS_ACCESS_KEY_ID`, `TIGRIS_SECRET_ACCESS_KEY` and `TIGRIS_BUCKET`. The script uses S3 provider `Other` and region `auto`.
+- For Backblaze set `B2_ENDPOINT` to the bucket’s HTTPS S3 endpoint without a trailing slash, plus `B2_KEY_ID`, `B2_APPLICATION_KEY` and `B2_BUCKET`. The script derives the region from the endpoint. This local endpoint variable is unnecessary in GitHub Actions.
+
+Set DATABASE_URL to the production pooled URL, RESTORE_DATABASE_URL to the new direct owner URL and AGE_KEY_FILE to the matching private identity path. Use sslmode=verify-full on both and no query options beyond sslmode and channel_binding. Provide a trusted SSL root for libpq, e.g. PGSSLROOTCERT=system. Use a private shell without history or tracing. For a lost source use the original host in the production guard URL with placeholder credentials.
 
 ```sh
-bash scripts/restore-drill.sh recovery:your-bucket/frequent/donations-YYYYMMDD-HHMMSSZ.dump.age
+# Choose one source and replace the timestamp with the actual filename.
+bash scripts/restore-drill.sh "tigris:$TIGRIS_BUCKET/frequent/donations-YYYYMMDD-HHMMSSZ.dump.age"
+# Or use Backblaze B2
+# bash scripts/restore-drill.sh "b2:$B2_BUCKET/frequent/donations-YYYYMMDD-HHMMSSZ.dump.age"
 psql -X -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -f scripts/verify-restore.sql
 ```
 
@@ -35,7 +43,7 @@ As the new owner, run [roles.sql](../drizzle/roles.sql) with fresh role password
 
 ## C. The entire Neon project is lost
 
-Start from the latest verified **B2** object, using the independent download key and the dated offline identity. If necessary use the matching R2 object or a previous good dump. Follow B from new-project creation. Recover credentials from the offline inventory, review compromise scope and rotate provider keys. Compare totals against retained reports and physical receipts.
+Start from the latest verified **B2** object, using the independent download key and the dated offline identity. If necessary use the matching Tigris object or a previous good dump. Follow B from new-project creation. Recover credentials from the offline inventory, review compromise scope and rotate provider keys. Compare totals against retained reports and physical receipts.
 
 ## Cutover for all scenarios
 

@@ -3,8 +3,27 @@ set -euo pipefail
 umask 077
 [[ -z ${CI:-} && -z ${GITHUB_ACTIONS:-} ]] || { echo 'Local use only' >&2; exit 1; }
 : "${RESTORE_DATABASE_URL:?}" "${DATABASE_URL:?production URL required}" "${AGE_KEY_FILE:?}"
-object=${1:?Usage: restore-drill.sh remote:bucket/prefix/donations-YYYYMMDD-HHMMSSZ.dump.age}
-[[ $object =~ ^[a-zA-Z0-9_-]+:[a-zA-Z0-9.-]+/(frequent|daily|monthly)/donations-[0-9]{8}-[0-9]{6}Z\.dump\.age$ ]]
+object=${1:?Usage: restore-drill.sh tigris:bucket/prefix/donations-YYYYMMDD-HHMMSSZ.dump.age}
+[[ $object =~ ^(tigris|b2):[a-zA-Z0-9.-]+/(frequent|daily|monthly)/donations-[0-9]{8}-[0-9]{6}Z\.dump\.age$ ]]
+# Local recovery credentials are independent of the workflow upload keys.
+export RCLONE_CONFIG=/dev/null
+case "$object" in
+  tigris:*)
+    : "${TIGRIS_ACCESS_KEY_ID:?}" "${TIGRIS_SECRET_ACCESS_KEY:?}"
+    [[ ${TIGRIS_ENDPOINT:?} == https://t3.storage.dev ]] || { echo 'Unexpected Tigris endpoint' >&2; exit 1; }
+    export RCLONE_CONFIG_TIGRIS_TYPE=s3 RCLONE_CONFIG_TIGRIS_PROVIDER=Other
+    export RCLONE_CONFIG_TIGRIS_ENDPOINT="$TIGRIS_ENDPOINT" RCLONE_CONFIG_TIGRIS_REGION=auto
+    export RCLONE_CONFIG_TIGRIS_ACCESS_KEY_ID="$TIGRIS_ACCESS_KEY_ID"
+    export RCLONE_CONFIG_TIGRIS_SECRET_ACCESS_KEY="$TIGRIS_SECRET_ACCESS_KEY"
+    ;;
+  b2:*)
+    : "${B2_KEY_ID:?}" "${B2_APPLICATION_KEY:?}"
+    [[ ${B2_ENDPOINT:?} =~ ^https://s3\.([a-z0-9-]+)\.backblazeb2\.com$ ]] || exit 1
+    export RCLONE_CONFIG_B2_TYPE=s3 RCLONE_CONFIG_B2_PROVIDER=Other
+    export RCLONE_CONFIG_B2_ENDPOINT="$B2_ENDPOINT" RCLONE_CONFIG_B2_REGION="${BASH_REMATCH[1]}"
+    export RCLONE_CONFIG_B2_ACCESS_KEY_ID="$B2_KEY_ID" RCLONE_CONFIG_B2_SECRET_ACCESS_KEY="$B2_APPLICATION_KEY"
+    ;;
+esac
 # Compare the direct and pooled names even when the role, password and parameters differ.
 python3 - <<'PY'
 import os, re, urllib.parse
