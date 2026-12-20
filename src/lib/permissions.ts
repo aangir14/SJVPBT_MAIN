@@ -8,57 +8,35 @@ export interface AuthUser {
   mustChangePassword: boolean;
 }
 
-export function isAdmin(user: Pick<AuthUser, "role">): boolean {
-  return user.role === "admin";
+const staff = ["account", "read", "donors", "pledges", "payments"] as const;
+const admin = [
+  ...staff,
+  "sites",
+  "categories",
+  "void",
+  "delete",
+  "users",
+  "audit",
+  "export",
+  "system",
+] as const;
+export type Permission = (typeof admin)[number];
+
+export function allowed(role: string, permission: Permission) {
+  const grants: readonly Permission[] =
+    role === "admin" ? admin : role === "staff" ? staff : [];
+  return grants.includes(permission);
 }
 
-export function canCreateSite(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
+function can(permission: Permission) {
+  return (user: Pick<AuthUser, "role">) => allowed(user.role, permission);
 }
 
-export function canEditSite(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canDeleteSite(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canCreateCategory(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canEditCategory(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canDeleteCategory(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canManageDonorsAndPledges(
-  user: Pick<AuthUser, "role">
-): boolean {
-  return user.role === "admin" || user.role === "staff";
-}
-
-export function canRecordPayment(user: Pick<AuthUser, "role">): boolean {
-  return user.role === "admin" || user.role === "staff";
-}
-
-export function canVoidPayment(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function canSoftDelete(user: Pick<AuthUser, "role">): boolean {
-  return isAdmin(user);
-}
-
-export function assertPermission(
-  allowed: boolean,
-  message = "You do not have permission to perform this action."
-): void {
-  if (!allowed) {
-    throw new Error(message);
-  }
-}
+export const canCreateSite = can("sites");
+export const canEditSite = can("sites");
+export const canDeleteSite = can("delete");
+export const canCreateCategory = can("categories");
+export const canEditCategory = can("categories");
+export const canDeleteCategory = can("delete");
+export const canVoidPayment = can("void");
+export const canSoftDelete = can("delete");

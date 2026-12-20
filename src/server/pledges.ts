@@ -1,7 +1,8 @@
 "use server";
+import { id, routeScope, checkPledge } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { revalidatePath, unstable_cache } from "next/cache";
+import { revalidatePath } from "next/cache";
 import type { CategoryStatus, PledgeStatus } from "@/config/app";
 import {
   db,
@@ -14,12 +15,8 @@ import {
   sites,
 } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
-import { requireActionUser, requireAdminUser } from "@/lib/auth";
-import {
-  CACHE_TAGS,
-  DATA_CACHE_TTL_SECONDS,
-  invalidateCategoryCaches,
-} from "@/lib/cache";
+import { requireUser } from "@/lib/auth";
+
 import { todayIST } from "@/lib/format";
 import {
   calculatePaidAndBalance,
@@ -27,11 +24,7 @@ import {
   derivePledgeStatus,
   rupeesToPaise,
 } from "@/lib/money";
-import {
-  assertPermission,
-  canManageDonorsAndPledges,
-  canSoftDelete,
-} from "@/lib/permissions";
+
 import {
   createPledgeFormSchema,
   revisePledgeFormSchema,
@@ -99,194 +92,176 @@ export interface CategoryPageData {
   donorOptions: CategoryDonorOption[];
 }
 
-async function fetchCachedCategoryPageData(
+async function fetchCategoryPageData(
   siteId: number,
-  categoryId: number
+  categoryId: number,
 ): Promise<CategoryPageData | null> {
-  return unstable_cache(
-    async (): Promise<CategoryPageData | null> => {
-      const [
-        siteRows,
-        categoryRows,
-        pledgeJoinedRows,
-        paymentStats,
-        allDonors,
-      ] = await dbRead.batch([
-        dbRead
-          .select({ id: sites.id, name: sites.name })
-          .from(sites)
-          .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
-          .limit(1),
-        dbRead
-          .select()
-          .from(donationCategories)
-          .where(
-            and(
-              eq(donationCategories.id, categoryId),
-              eq(donationCategories.siteId, siteId),
-              isNull(donationCategories.deletedAt)
-            )
-          )
-          .limit(1),
-        dbRead
-          .select({
-            pledgeId: pledges.id,
-            categoryId: pledges.categoryId,
-            donorId: donors.id,
-            donorName: donors.fullName,
-            phone: donors.phone,
-            altPhone: donors.altPhone,
-            email: donors.email,
-            address: donors.address,
-            city: donors.city,
-            donorNotes: donors.notes,
-            pledgedAmountPaise: pledges.pledgedAmountPaise,
-            pledgeDate: pledges.pledgeDate,
-            dueDate: pledges.dueDate,
-            pledgeNotes: pledges.notes,
-            statusOverride: pledges.statusOverride,
-          })
-          .from(pledges)
-          .innerJoin(donors, eq(pledges.donorId, donors.id))
-          .where(
-            and(
-              eq(pledges.categoryId, categoryId),
-              isNull(pledges.deletedAt),
-              isNull(donors.deletedAt)
-            )
-          )
-          .orderBy(asc(donors.fullName), asc(pledges.id)),
-        dbRead
-          .select({
-            pledgeId: payments.pledgeId,
-            paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
-            lastPaymentDate: sql<string | null>`max(${payments.paymentDate})`,
-          })
-          .from(payments)
-          .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
-          .where(
-            and(
-              eq(pledges.categoryId, categoryId),
-              isNull(pledges.deletedAt),
-              isNull(payments.deletedAt),
-              isNull(payments.voidedAt)
-            )
-          )
-          .groupBy(payments.pledgeId),
-        dbRead
-          .select({
-            id: donors.id,
-            fullName: donors.fullName,
-            phone: donors.phone,
-            city: donors.city,
-          })
-          .from(donors)
-          .where(isNull(donors.deletedAt))
-          .orderBy(asc(donors.fullName)),
-      ]);
-
-      const site = siteRows[0];
-      const category = categoryRows[0];
-      if (!site || !category) {
-        return null;
-      }
-
-      const paymentAggByPledge = new Map<
-        number,
-        { paidPaise: number; lastPaymentDate: string | null }
-      >();
-      for (const row of paymentStats) {
-        paymentAggByPledge.set(row.pledgeId, {
-          paidPaise: Number(row.paidPaise ?? 0),
-          lastPaymentDate: row.lastPaymentDate ?? null,
-        });
-      }
-
-      const today = todayIST();
-      let totalPledgedPaise = 0;
-      let totalReceivedPaise = 0;
-      let totalOutstandingPaise = 0;
-
-      const existingPledgeByDonor = new Map<number, number>();
-
-      const rows: CategoryPledgeRow[] = pledgeJoinedRows.map((row) => {
-        existingPledgeByDonor.set(row.donorId, row.pledgedAmountPaise);
-        const payAgg = paymentAggByPledge.get(row.pledgeId);
-        const paidAmountPaise = payAgg?.paidPaise ?? 0;
-
-        const { balancePaise, excessPaise } = calculatePaidAndBalance(
-          row.pledgedAmountPaise,
-          [paidAmountPaise]
-        );
-
-        const status = derivePledgeStatus({
-          pledgedAmountPaise: row.pledgedAmountPaise,
-          paidAmountPaise,
-          dueDate: row.dueDate,
-          statusOverride: row.statusOverride,
-          today,
-        });
-
-        totalPledgedPaise += row.pledgedAmountPaise;
-        totalReceivedPaise += paidAmountPaise;
-        totalOutstandingPaise += balancePaise;
-
-        return {
-          ...row,
-          siteId: site.id,
-          paidAmountPaise,
-          balanceAmountPaise: balancePaise,
-          excessAmountPaise: excessPaise,
-          status,
-          lastPaymentDate: payAgg?.lastPaymentDate ?? null,
-        };
-      });
-
-      return {
-        site,
-        category: {
-          id: category.id,
-          siteId: category.siteId,
-          name: category.name,
-          description: category.description,
-          targetAmountPaise: category.targetAmountPaise,
-          status: category.status,
-          displayOrder: category.displayOrder,
-          notes: category.notes,
-        },
-        stats: {
-          targetAmountPaise: category.targetAmountPaise,
-          totalPledgedPaise,
-          totalReceivedPaise,
-          totalOutstandingPaise,
-          progressPercent: calculateProgressPercent(
-            totalReceivedPaise,
-            category.targetAmountPaise
+  await requireUser("read", true);
+  const [siteRows, categoryRows, pledgeJoinedRows, paymentStats, allDonors] =
+    await dbRead.batch([
+      dbRead
+        .select({ id: sites.id, name: sites.name })
+        .from(sites)
+        .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
+        .limit(1),
+      dbRead
+        .select()
+        .from(donationCategories)
+        .where(
+          and(
+            eq(donationCategories.id, categoryId),
+            eq(donationCategories.siteId, siteId),
+            isNull(donationCategories.deletedAt),
           ),
-          donorCount: rows.length,
-        },
-        rows,
-        donorOptions: allDonors.map((d) => {
-          const existingAmount = existingPledgeByDonor.get(d.id) ?? null;
-          return {
-            ...d,
-            alreadyPledgedInCategory: existingAmount !== null,
-            existingPledgedAmountPaise: existingAmount,
-          };
-        }),
-      };
+        )
+        .limit(1),
+      dbRead
+        .select({
+          pledgeId: pledges.id,
+          categoryId: pledges.categoryId,
+          donorId: donors.id,
+          donorName: donors.fullName,
+          phone: donors.phone,
+          altPhone: donors.altPhone,
+          email: donors.email,
+          address: donors.address,
+          city: donors.city,
+          donorNotes: donors.notes,
+          pledgedAmountPaise: pledges.pledgedAmountPaise,
+          pledgeDate: pledges.pledgeDate,
+          dueDate: pledges.dueDate,
+          pledgeNotes: pledges.notes,
+          statusOverride: pledges.statusOverride,
+        })
+        .from(pledges)
+        .innerJoin(donors, eq(pledges.donorId, donors.id))
+        .where(
+          and(
+            eq(pledges.categoryId, categoryId),
+            isNull(pledges.deletedAt),
+            isNull(donors.deletedAt),
+          ),
+        )
+        .orderBy(asc(donors.fullName), asc(pledges.id)),
+      dbRead
+        .select({
+          pledgeId: payments.pledgeId,
+          paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
+          lastPaymentDate: sql<string | null>`max(${payments.paymentDate})`,
+        })
+        .from(payments)
+        .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
+        .where(
+          and(
+            eq(pledges.categoryId, categoryId),
+            isNull(pledges.deletedAt),
+            isNull(payments.deletedAt),
+            isNull(payments.voidedAt),
+          ),
+        )
+        .groupBy(payments.pledgeId),
+      dbRead
+        .select({
+          id: donors.id,
+          fullName: donors.fullName,
+          phone: donors.phone,
+          city: donors.city,
+        })
+        .from(donors)
+        .where(isNull(donors.deletedAt))
+        .orderBy(asc(donors.fullName)),
+    ]);
+
+  const site = siteRows[0];
+  const category = categoryRows[0];
+  if (!site || !category) {
+    return null;
+  }
+
+  const paymentAggByPledge = new Map<
+    number,
+    { paidPaise: number; lastPaymentDate: string | null }
+  >();
+  for (const row of paymentStats) {
+    paymentAggByPledge.set(row.pledgeId, {
+      paidPaise: Number(row.paidPaise ?? 0),
+      lastPaymentDate: row.lastPaymentDate ?? null,
+    });
+  }
+
+  const today = todayIST();
+  let totalPledgedPaise = 0;
+  let totalReceivedPaise = 0;
+  let totalOutstandingPaise = 0;
+
+  const existingPledgeByDonor = new Map<number, number>();
+
+  const rows: CategoryPledgeRow[] = pledgeJoinedRows.map((row) => {
+    existingPledgeByDonor.set(row.donorId, row.pledgedAmountPaise);
+    const payAgg = paymentAggByPledge.get(row.pledgeId);
+    const paidAmountPaise = payAgg?.paidPaise ?? 0;
+
+    const { balancePaise, excessPaise } = calculatePaidAndBalance(
+      row.pledgedAmountPaise,
+      [paidAmountPaise],
+    );
+
+    const status = derivePledgeStatus({
+      pledgedAmountPaise: row.pledgedAmountPaise,
+      paidAmountPaise,
+      dueDate: row.dueDate,
+      statusOverride: row.statusOverride,
+      today,
+    });
+
+    totalPledgedPaise += row.pledgedAmountPaise;
+    totalReceivedPaise += paidAmountPaise;
+    totalOutstandingPaise += balancePaise;
+
+    return {
+      ...row,
+      siteId: site.id,
+      paidAmountPaise,
+      balanceAmountPaise: balancePaise,
+      excessAmountPaise: excessPaise,
+      status,
+      lastPaymentDate: payAgg?.lastPaymentDate ?? null,
+    };
+  });
+
+  return {
+    site,
+    category: {
+      id: category.id,
+      siteId: category.siteId,
+      name: category.name,
+      description: category.description,
+      targetAmountPaise: category.targetAmountPaise,
+      status: category.status,
+      displayOrder: category.displayOrder,
+      notes: category.notes,
     },
-    ["category-page", String(siteId), String(categoryId)],
-    {
-      revalidate: DATA_CACHE_TTL_SECONDS,
-      tags: [
-        CACHE_TAGS.sites,
-        CACHE_TAGS.site(siteId),
-        CACHE_TAGS.category(categoryId),
-        CACHE_TAGS.donors,
-      ],
-    }
-  )();
+    stats: {
+      targetAmountPaise: category.targetAmountPaise,
+      totalPledgedPaise,
+      totalReceivedPaise,
+      totalOutstandingPaise,
+      progressPercent: calculateProgressPercent(
+        totalReceivedPaise,
+        category.targetAmountPaise,
+      ),
+      donorCount: rows.length,
+    },
+    rows,
+    donorOptions: allDonors.map((d) => {
+      const existingAmount = existingPledgeByDonor.get(d.id) ?? null;
+      return {
+        ...d,
+        alreadyPledgedInCategory: existingAmount !== null,
+        existingPledgedAmountPaise: existingAmount,
+      };
+    }),
+  };
 }
 
 /**
@@ -294,20 +269,20 @@ async function fetchCachedCategoryPageData(
  */
 export async function getCategoryPageData(
   siteId: number,
-  categoryId: number
+  categoryId: number,
 ): Promise<CategoryPageData | null> {
-  await requireActionUser();
+  await requireUser("read", true);
 
   if (
-    !Number.isInteger(siteId) ||
+    !id.safeParse(siteId).success ||
     siteId <= 0 ||
-    !Number.isInteger(categoryId) ||
+    !id.safeParse(categoryId).success ||
     categoryId <= 0
   ) {
     return null;
   }
 
-  return fetchCachedCategoryPageData(siteId, categoryId);
+  return fetchCategoryPageData(siteId, categoryId);
 }
 
 /**
@@ -316,12 +291,10 @@ export async function getCategoryPageData(
  */
 export async function createPledgeAction(
   categoryId: number,
-  values: CreatePledgeFormValues
+  values: CreatePledgeFormValues,
 ): Promise<ActionResponse<{ pledgeId: number }>> {
+  const user = await requireUser("pledges");
   try {
-    const user = await requireActionUser();
-    assertPermission(canManageDonorsAndPledges(user));
-
     const parsed = createPledgeFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -334,6 +307,9 @@ export async function createPledgeAction(
     const pledgedAmountPaise = rupeesToPaise(data.pledgedAmountRupees);
 
     const result = await db.transaction(async (tx) => {
+      const scope = await routeScope();
+      if (scope.category !== id.parse(categoryId))
+        throw new Error("Wrong category.");
       const [cat] = await tx
         .select({
           id: donationCategories.id,
@@ -344,11 +320,13 @@ export async function createPledgeAction(
         .where(
           and(
             eq(donationCategories.id, categoryId),
+            eq(sites.id, scope.site),
             isNull(donationCategories.deletedAt),
-            isNull(sites.deletedAt)
-          )
+            isNull(sites.deletedAt),
+          ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!cat) {
         throw new Error("Category not found.");
@@ -357,12 +335,13 @@ export async function createPledgeAction(
       let donorId: number;
 
       if (data.donorMode === "existing") {
-        donorId = Number.parseInt(data.existingDonorId, 10);
+        donorId = id.parse(Number(data.existingDonorId));
         const [existingDonor] = await tx
           .select({ id: donors.id })
           .from(donors)
           .where(and(eq(donors.id, donorId), isNull(donors.deletedAt)))
-          .limit(1);
+          .limit(1)
+          .for("update");
 
         if (!existingDonor) {
           throw new Error("Selected donor was not found.");
@@ -377,14 +356,17 @@ export async function createPledgeAction(
             and(
               eq(pledges.categoryId, categoryId),
               eq(pledges.donorId, donorId),
-              isNull(pledges.deletedAt)
-            )
+              isNull(pledges.deletedAt),
+            ),
           )
-          .limit(1);
+          .limit(1)
+          .for("update");
 
         if (existingPledge) {
           const newTotalPaise =
             existingPledge.pledgedAmountPaise + pledgedAmountPaise;
+          if (!Number.isSafeInteger(newTotalPaise))
+            throw new Error("Amount too large.");
           const [updatedPledge] = await tx
             .update(pledges)
             .set({
@@ -478,21 +460,15 @@ export async function createPledgeAction(
       return { pledgeId: insertedPledge.id, siteId: cat.siteId };
     });
 
-    invalidateCategoryCaches({
-      siteId: result.siteId,
-      categoryId,
-      pledgeId: result.pledgeId,
-      includeDonors: data.donorMode === "new",
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${result.siteId}`);
     revalidatePath(`/sites/${result.siteId}/categories/${categoryId}`);
 
     return { success: true, data: { pledgeId: result.pledgeId } };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not create pledge.",
+      error: "Could not create pledge.",
     };
   }
 }
@@ -502,12 +478,10 @@ export async function createPledgeAction(
  */
 export async function revisePledgeAction(
   pledgeId: number,
-  values: RevisePledgeFormValues
+  values: RevisePledgeFormValues,
 ): Promise<ActionResponse> {
+  const user = await requireUser("pledges");
   try {
-    const user = await requireActionUser();
-    assertPermission(canManageDonorsAndPledges(user));
-
     const parsed = revisePledgeFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -520,6 +494,7 @@ export async function revisePledgeAction(
     const inputAmountPaise = rupeesToPaise(data.amountRupees);
 
     const routeIds = await db.transaction(async (tx) => {
+      await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
           pledge: pledges,
@@ -528,10 +503,11 @@ export async function revisePledgeAction(
         .from(pledges)
         .innerJoin(
           donationCategories,
-          eq(pledges.categoryId, donationCategories.id)
+          eq(pledges.categoryId, donationCategories.id),
         )
         .where(and(eq(pledges.id, pledgeId), isNull(pledges.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Pledge not found.");
@@ -548,13 +524,15 @@ export async function revisePledgeAction(
         newAmountPaise = inputAmountPaise;
       }
 
-      if (newAmountPaise <= 0) {
+      if (!Number.isSafeInteger(newAmountPaise) || newAmountPaise <= 0) {
         throw new Error("Promised amount cannot be reduced to ₹0 or less.");
       }
 
       const deltaPaise = newAmountPaise - previousAmountPaise;
       if (deltaPaise === 0) {
-        throw new Error("New promised amount is the same as the current amount.");
+        throw new Error(
+          "New promised amount is the same as the current amount.",
+        );
       }
 
       const changeType = deltaPaise > 0 ? "increase" : "decrease";
@@ -595,34 +573,27 @@ export async function revisePledgeAction(
       };
     });
 
-    invalidateCategoryCaches({
-      siteId: routeIds.siteId,
-      categoryId: routeIds.categoryId,
-      pledgeId,
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${routeIds.siteId}`);
     revalidatePath(
-      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`
+      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`,
     );
 
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not revise pledge.",
+      error: "Could not revise pledge.",
     };
   }
 }
 
 export async function updatePledgeAction(
   pledgeId: number,
-  values: UpdatePledgeFormValues
+  values: UpdatePledgeFormValues,
 ): Promise<ActionResponse> {
+  const user = await requireUser("pledges");
   try {
-    const user = await requireActionUser();
-    assertPermission(canManageDonorsAndPledges(user));
-
     const parsed = updatePledgeFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -635,6 +606,7 @@ export async function updatePledgeAction(
     const pledgedAmountPaise = rupeesToPaise(data.pledgedAmountRupees);
 
     const routeIds = await db.transaction(async (tx) => {
+      await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
           pledge: pledges,
@@ -643,10 +615,11 @@ export async function updatePledgeAction(
         .from(pledges)
         .innerJoin(
           donationCategories,
-          eq(pledges.categoryId, donationCategories.id)
+          eq(pledges.categoryId, donationCategories.id),
         )
         .where(and(eq(pledges.id, pledgeId), isNull(pledges.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Pledge not found.");
@@ -693,34 +666,28 @@ export async function updatePledgeAction(
       };
     });
 
-    invalidateCategoryCaches({
-      siteId: routeIds.siteId,
-      categoryId: routeIds.categoryId,
-      pledgeId,
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${routeIds.siteId}`);
     revalidatePath(
-      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`
+      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`,
     );
 
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not update pledge.",
+      error: "Could not update pledge.",
     };
   }
 }
 
 export async function softDeletePledgeAction(
-  pledgeId: number
+  pledgeId: number,
 ): Promise<ActionResponse> {
+  const user = await requireUser("delete");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canSoftDelete(user));
-
     const routeIds = await db.transaction(async (tx) => {
+      await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
           pledge: pledges,
@@ -729,10 +696,11 @@ export async function softDeletePledgeAction(
         .from(pledges)
         .innerJoin(
           donationCategories,
-          eq(pledges.categoryId, donationCategories.id)
+          eq(pledges.categoryId, donationCategories.id),
         )
         .where(and(eq(pledges.id, pledgeId), isNull(pledges.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Pledge not found.");
@@ -759,22 +727,17 @@ export async function softDeletePledgeAction(
       };
     });
 
-    invalidateCategoryCaches({
-      siteId: routeIds.siteId,
-      categoryId: routeIds.categoryId,
-      pledgeId,
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${routeIds.siteId}`);
     revalidatePath(
-      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`
+      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`,
     );
 
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not delete pledge.",
+      error: "Could not delete pledge.",
     };
   }
 }

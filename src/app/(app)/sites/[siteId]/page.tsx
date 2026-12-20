@@ -1,6 +1,7 @@
+import { pathId } from "@/lib/validations/scope";
 import { notFound } from "next/navigation";
 import { SiteDetailView } from "@/components/sites/site-detail-view";
-import { requireAuth } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import {
   canCreateCategory,
   canDeleteSite,
@@ -13,9 +14,9 @@ export default async function SiteDetailPage({
 }: {
   params: Promise<{ siteId: string }>;
 }) {
-  const user = await requireAuth();
+  const user = await requireUser("read", true);
   const { siteId } = await params;
-  const parsedId = Number(siteId);
+  const parsedId = pathId(siteId);
 
   const detail = await getSiteDetail(parsedId);
   if (!detail) {

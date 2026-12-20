@@ -1,20 +1,12 @@
 "use server";
+import { id, checkPledge } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull } from "drizzle-orm";
-import { revalidatePath, unstable_cache } from "next/cache";
+import { revalidatePath } from "next/cache";
 import { db, dbRead, donors } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
-import { requireActionUser, requireAdminUser } from "@/lib/auth";
-import {
-  CACHE_TAGS,
-  DATA_CACHE_TTL_SECONDS,
-  invalidateCategoryCaches,
-} from "@/lib/cache";
-import {
-  assertPermission,
-  canManageDonorsAndPledges,
-  canSoftDelete,
-} from "@/lib/permissions";
+import { requireUser } from "@/lib/auth";
+
 import {
   donorFormSchema,
   type DonorFormValues,
@@ -28,40 +20,27 @@ export interface DonorOption {
   city: string | null;
 }
 
-const getCachedActiveDonors = unstable_cache(
-  async (): Promise<DonorOption[]> => {
-    return dbRead
-      .select({
-        id: donors.id,
-        fullName: donors.fullName,
-        phone: donors.phone,
-        city: donors.city,
-      })
-      .from(donors)
-      .where(isNull(donors.deletedAt))
-      .orderBy(asc(donors.fullName));
-  },
-  ["active-donors"],
-  {
-    revalidate: DATA_CACHE_TTL_SECONDS,
-    tags: [CACHE_TAGS.donors],
-  }
-);
-
 export async function listActiveDonors(): Promise<DonorOption[]> {
-  await requireActionUser();
-  return getCachedActiveDonors();
+  await requireUser("read", true);
+  return dbRead
+    .select({
+      id: donors.id,
+      fullName: donors.fullName,
+      phone: donors.phone,
+      city: donors.city,
+    })
+    .from(donors)
+    .where(isNull(donors.deletedAt))
+    .orderBy(asc(donors.fullName));
 }
 
 export async function updateDonorAction(
   donorId: number,
   values: DonorFormValues,
-  revalidateTargetPath?: string
+  pledgeId: number,
 ): Promise<ActionResponse> {
+  const user = await requireUser("donors");
   try {
-    const user = await requireActionUser();
-    assertPermission(canManageDonorsAndPledges(user));
-
     const parsed = donorFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -72,11 +51,14 @@ export async function updateDonorAction(
 
     const data = parsed.data;
     await db.transaction(async (tx) => {
+      id.parse(donorId);
+      await checkPledge(tx, pledgeId, donorId);
       const [existing] = await tx
         .select()
         .from(donors)
         .where(and(eq(donors.id, donorId), isNull(donors.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Donor not found.");
@@ -106,32 +88,31 @@ export async function updateDonorAction(
       });
     });
 
-    invalidateCategoryCaches({ includeDonors: true });
-    if (revalidateTargetPath) {
-      revalidatePath(revalidateTargetPath);
-    }
+    revalidatePath("/sites", "layout");
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not update donor.",
+      error: "Could not update donor.",
     };
   }
 }
 
 export async function softDeleteDonorAction(
-  donorId: number
+  donorId: number,
+  pledgeId: number,
 ): Promise<ActionResponse> {
+  const user = await requireUser("delete");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canSoftDelete(user));
-
     await db.transaction(async (tx) => {
+      id.parse(donorId);
+      await checkPledge(tx, pledgeId, donorId);
       const [existing] = await tx
         .select()
         .from(donors)
         .where(and(eq(donors.id, donorId), isNull(donors.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Donor not found.");
@@ -153,13 +134,12 @@ export async function softDeleteDonorAction(
       });
     });
 
-    invalidateCategoryCaches({ includeDonors: true });
     revalidatePath("/sites");
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not delete donor.",
+      error: "Could not delete donor.",
     };
   }
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { AppHeader } from "@/components/layout/app-header";
-import { requireAuth } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 
 export default async function AuthenticatedAppLayout({
   children,
@@ -8,7 +8,7 @@ export default async function AuthenticatedAppLayout({
   children: ReactNode;
 }) {
   // Redirects to /login if there is no valid active session.
-  const user = await requireAuth();
+  const user = await requireUser("read", true);
 
   return (
     <div className="min-h-screen flex flex-col bg-muted/20">

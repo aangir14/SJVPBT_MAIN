@@ -1,16 +1,24 @@
+import "server-only";
 import { auditLogs, type DbClient } from "@/db";
 
-export type AuditAction = "create" | "update" | "soft_delete" | "void"
-  | "login_success" | "login_failure" | "lockout" | "logout"
-  | "password_change" | "password_reset" | "role_change" | "deactivate" | "reactivate" | "export";
+export type AuditAction =
+  | "create"
+  | "update"
+  | "soft_delete"
+  | "void"
+  | "login_success"
+  | "login_failure"
+  | "lockout"
+  | "logout"
+  | "password_change"
+  | "password_reset"
+  | "role_change"
+  | "deactivate"
+  | "reactivate"
+  | "export";
 
 export type AuditEntityType =
-  | "user" | "export"
-  | "site"
-  | "category"
-  | "donor"
-  | "pledge"
-  | "payment";
+  "user" | "export" | "site" | "category" | "donor" | "pledge" | "payment";
 
 export interface WriteAuditLogInput {
   userId: number | null;
@@ -30,7 +38,7 @@ type DbOrTransaction = Pick<DbClient, "insert">;
  */
 export async function writeAuditLog(
   dbClient: DbOrTransaction,
-  input: WriteAuditLogInput
+  input: WriteAuditLogInput,
 ): Promise<void> {
   await dbClient.insert(auditLogs).values({
     userId: input.userId,

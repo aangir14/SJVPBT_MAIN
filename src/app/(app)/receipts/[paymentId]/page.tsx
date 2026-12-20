@@ -1,3 +1,5 @@
+import { pathId } from "@/lib/validations/scope";
+import { requireUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Ban } from "lucide-react";
@@ -16,8 +18,9 @@ export default async function ReceiptPage({
 }: {
   params: Promise<{ paymentId: string }>;
 }) {
+  await requireUser("read", true);
   const { paymentId } = await params;
-  const receipt = await getPrintableReceipt(Number(paymentId));
+  const receipt = await getPrintableReceipt(pathId(paymentId));
 
   if (!receipt) {
     notFound();

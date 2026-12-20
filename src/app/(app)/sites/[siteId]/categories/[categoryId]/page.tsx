@@ -1,6 +1,8 @@
+import { z } from "zod";
+import { pathId } from "@/lib/validations/scope";
 import { notFound } from "next/navigation";
 import { CategoryDetailView } from "@/components/categories/category-detail-view";
-import { requireAuth } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import {
   canDeleteCategory,
   canEditCategory,
@@ -16,17 +18,17 @@ export default async function CategoryDetailPage({
   params: Promise<{ siteId: string; categoryId: string }>;
   searchParams: Promise<{ q?: string }>;
 }) {
-  const user = await requireAuth();
+  const user = await requireUser("read", true);
   const { siteId, categoryId } = await params;
   const resolvedSearchParams = await searchParams;
 
-  const data = await getCategoryPageData(Number(siteId), Number(categoryId));
+  const data = await getCategoryPageData(pathId(siteId), pathId(categoryId));
   if (!data) {
     notFound();
   }
 
   const initialQuery =
-    typeof resolvedSearchParams.q === "string" ? resolvedSearchParams.q : "";
+    z.string().max(160).catch("").parse(resolvedSearchParams.q);
 
   return (
     <CategoryDetailView

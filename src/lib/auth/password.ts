@@ -1,3 +1,4 @@
+import "server-only";
 import { hash, verify } from "@node-rs/argon2";
 
 /**
@@ -18,7 +19,7 @@ export async function hashPassword(plainPassword: string): Promise<string> {
  */
 export async function verifyPassword(
   passwordHash: string,
-  plainPassword: string
+  plainPassword: string,
 ): Promise<boolean> {
   try {
     return await verify(passwordHash, plainPassword);

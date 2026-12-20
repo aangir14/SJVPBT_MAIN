@@ -1,7 +1,8 @@
 "use server";
+import { id, checkPledge } from "@/lib/validations/scope";
 
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { revalidatePath, unstable_cache } from "next/cache";
+import { revalidatePath } from "next/cache";
 import type { PaymentMode, PledgeChangeType } from "@/config/app";
 import {
   db,
@@ -15,18 +16,10 @@ import {
   users,
 } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
-import { requireActionUser, requireAdminUser } from "@/lib/auth";
-import {
-  CACHE_TAGS,
-  DATA_CACHE_TTL_SECONDS,
-  invalidateCategoryCaches,
-} from "@/lib/cache";
+import { requireUser } from "@/lib/auth";
+
 import { rupeesToPaise } from "@/lib/money";
-import {
-  assertPermission,
-  canRecordPayment,
-  canVoidPayment,
-} from "@/lib/permissions";
+
 import {
   paymentFormSchema,
   voidPaymentFormSchema,
@@ -68,101 +61,91 @@ export interface PledgeDrawerDetails {
   pledgeLogs: PledgeLogRow[];
 }
 
-async function fetchCachedPledgeDrawerDetails(
-  pledgeId: number
+async function fetchPledgeDrawerDetails(
+  pledgeId: number,
 ): Promise<PledgeDrawerDetails> {
-  return unstable_cache(
-    async (): Promise<PledgeDrawerDetails> => {
-      const [paymentRows, logRows] = await dbRead.batch([
-        dbRead
-          .select({
-            id: payments.id,
-            pledgeId: payments.pledgeId,
-            amountPaise: payments.amountPaise,
-            paymentDate: payments.paymentDate,
-            paymentMode: payments.paymentMode,
-            receiptNumber: payments.receiptNumber,
-            referenceNo: payments.referenceNo,
-            receivedByUserId: payments.receivedByUserId,
-            receivedByName: users.displayName,
-            notes: payments.notes,
-            voidedAt: payments.voidedAt,
-            voidReason: payments.voidReason,
-          })
-          .from(payments)
-          .innerJoin(users, eq(payments.receivedByUserId, users.id))
-          .where(
-            and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt))
-          )
-          .orderBy(desc(payments.paymentDate), desc(payments.id)),
-        dbRead
-          .select({
-            id: pledgeLogs.id,
-            pledgeId: pledgeLogs.pledgeId,
-            changeType: pledgeLogs.changeType,
-            previousAmountPaise: pledgeLogs.previousAmountPaise,
-            newAmountPaise: pledgeLogs.newAmountPaise,
-            deltaPaise: pledgeLogs.deltaPaise,
-            effectiveDate: pledgeLogs.effectiveDate,
-            reason: pledgeLogs.reason,
-            changedByName: users.displayName,
-            createdAt: pledgeLogs.createdAt,
-          })
-          .from(pledgeLogs)
-          .innerJoin(users, eq(pledgeLogs.changedByUserId, users.id))
-          .where(eq(pledgeLogs.pledgeId, pledgeId))
-          .orderBy(desc(pledgeLogs.effectiveDate), desc(pledgeLogs.id)),
-      ]);
+  await requireUser("read", true);
+  const [paymentRows, logRows] = await dbRead.batch([
+    dbRead
+      .select({
+        id: payments.id,
+        pledgeId: payments.pledgeId,
+        amountPaise: payments.amountPaise,
+        paymentDate: payments.paymentDate,
+        paymentMode: payments.paymentMode,
+        receiptNumber: payments.receiptNumber,
+        referenceNo: payments.referenceNo,
+        receivedByUserId: payments.receivedByUserId,
+        receivedByName: users.displayName,
+        notes: payments.notes,
+        voidedAt: payments.voidedAt,
+        voidReason: payments.voidReason,
+      })
+      .from(payments)
+      .innerJoin(users, eq(payments.receivedByUserId, users.id))
+      .where(and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt)))
+      .orderBy(desc(payments.paymentDate), desc(payments.id)),
+    dbRead
+      .select({
+        id: pledgeLogs.id,
+        pledgeId: pledgeLogs.pledgeId,
+        changeType: pledgeLogs.changeType,
+        previousAmountPaise: pledgeLogs.previousAmountPaise,
+        newAmountPaise: pledgeLogs.newAmountPaise,
+        deltaPaise: pledgeLogs.deltaPaise,
+        effectiveDate: pledgeLogs.effectiveDate,
+        reason: pledgeLogs.reason,
+        changedByName: users.displayName,
+        createdAt: pledgeLogs.createdAt,
+      })
+      .from(pledgeLogs)
+      .innerJoin(users, eq(pledgeLogs.changedByUserId, users.id))
+      .where(eq(pledgeLogs.pledgeId, pledgeId))
+      .orderBy(desc(pledgeLogs.effectiveDate), desc(pledgeLogs.id)),
+  ]);
 
-      return {
-        installments: paymentRows.map((r) => ({
-          ...r,
-          voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
-        })),
-        pledgeLogs: logRows.map((l) => ({
-          ...l,
-          createdAt: l.createdAt.toISOString(),
-        })),
-      };
-    },
-    ["pledge-drawer-details", String(pledgeId)],
-    {
-      revalidate: DATA_CACHE_TTL_SECONDS,
-      tags: [CACHE_TAGS.pledge(pledgeId)],
-    }
-  )();
+  return {
+    installments: paymentRows.map((r) => ({
+      ...r,
+      voidedAt: r.voidedAt ? r.voidedAt.toISOString() : null,
+    })),
+    pledgeLogs: logRows.map((l) => ({
+      ...l,
+      createdAt: l.createdAt.toISOString(),
+    })),
+  };
 }
 
 /**
- * Fetches both installments and pledge revision logs for the View drawer in one cached batch.
+ * Fetches both installments and pledge revision logs for the View drawer in one batch.
  */
 export async function getPledgeDrawerDetailsAction(
-  pledgeId: number
+  pledgeId: number,
 ): Promise<ActionResponse<PledgeDrawerDetails>> {
+  await requireUser("read");
   try {
-    await requireActionUser();
+    await db.transaction((tx) => checkPledge(tx, pledgeId));
 
-    if (!Number.isInteger(pledgeId) || pledgeId <= 0) {
+    if (!id.safeParse(pledgeId).success || pledgeId <= 0) {
       return { success: false, error: "Invalid pledge." };
     }
 
-    const details = await fetchCachedPledgeDrawerDetails(pledgeId);
+    const details = await fetchPledgeDrawerDetails(pledgeId);
     return { success: true, data: details };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error:
-        err instanceof Error ? err.message : "Could not load pledge details.",
+      error: "Could not load pledge details.",
     };
   }
 }
 
 export async function checkReceiptNumberExistsAction(
-  receiptNumber: string
+  receiptNumber: string,
 ): Promise<{ exists: boolean }> {
-  await requireActionUser();
+  await requireUser("read", true);
 
-  const trimmed = receiptNumber.trim();
+  const trimmed = paymentFormSchema.shape.receiptNumber.parse(receiptNumber);
   if (!trimmed) {
     return { exists: false };
   }
@@ -174,8 +157,8 @@ export async function checkReceiptNumberExistsAction(
       and(
         eq(payments.receiptNumber, trimmed),
         isNull(payments.deletedAt),
-        isNull(payments.voidedAt)
-      )
+        isNull(payments.voidedAt),
+      ),
     )
     .limit(1);
 
@@ -184,12 +167,10 @@ export async function checkReceiptNumberExistsAction(
 
 export async function createPaymentAction(
   pledgeId: number,
-  values: PaymentFormValues
+  values: PaymentFormValues,
 ): Promise<ActionResponse<{ id: number }>> {
+  const user = await requireUser("payments");
   try {
-    const user = await requireActionUser();
-    assertPermission(canRecordPayment(user));
-
     const parsed = paymentFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -208,6 +189,7 @@ export async function createPaymentAction(
     }
 
     const result = await db.transaction(async (tx) => {
+      await checkPledge(tx, pledgeId);
       const [pledgeRow] = await tx
         .select({
           pledgeId: pledges.id,
@@ -217,7 +199,7 @@ export async function createPaymentAction(
         .from(pledges)
         .innerJoin(
           donationCategories,
-          eq(pledges.categoryId, donationCategories.id)
+          eq(pledges.categoryId, donationCategories.id),
         )
         .innerJoin(sites, eq(donationCategories.siteId, sites.id))
         .where(
@@ -225,10 +207,11 @@ export async function createPaymentAction(
             eq(pledges.id, pledgeId),
             isNull(pledges.deletedAt),
             isNull(donationCategories.deletedAt),
-            isNull(sites.deletedAt)
-          )
+            isNull(sites.deletedAt),
+          ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!pledgeRow) {
         throw new Error("Pledge not found.");
@@ -264,35 +247,26 @@ export async function createPaymentAction(
       };
     });
 
-    invalidateCategoryCaches({
-      siteId: result.siteId,
-      categoryId: result.categoryId,
-      pledgeId,
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${result.siteId}`);
-    revalidatePath(
-      `/sites/${result.siteId}/categories/${result.categoryId}`
-    );
+    revalidatePath(`/sites/${result.siteId}/categories/${result.categoryId}`);
 
     return { success: true, data: { id: result.paymentId } };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error:
-        err instanceof Error ? err.message : "Could not record installment.",
+      error: "Could not record installment.",
     };
   }
 }
 
 export async function voidPaymentAction(
+  pledgeId: number,
   paymentId: number,
-  values: VoidPaymentFormValues
+  values: VoidPaymentFormValues,
 ): Promise<ActionResponse> {
+  const user = await requireUser("void");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canVoidPayment(user));
-
     const parsed = voidPaymentFormSchema.safeParse(values);
     if (!parsed.success) {
       return {
@@ -304,6 +278,7 @@ export async function voidPaymentAction(
     const reason = parsed.data.voidReason;
 
     const routeIds = await db.transaction(async (tx) => {
+      await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
           payment: payments,
@@ -314,10 +289,17 @@ export async function voidPaymentAction(
         .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
         .innerJoin(
           donationCategories,
-          eq(pledges.categoryId, donationCategories.id)
+          eq(pledges.categoryId, donationCategories.id),
         )
-        .where(and(eq(payments.id, paymentId), isNull(payments.deletedAt)))
-        .limit(1);
+        .where(
+          and(
+            eq(payments.id, id.parse(paymentId)),
+            eq(payments.pledgeId, pledgeId),
+            isNull(payments.deletedAt),
+          ),
+        )
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Payment not found.");
@@ -352,22 +334,17 @@ export async function voidPaymentAction(
       };
     });
 
-    invalidateCategoryCaches({
-      siteId: routeIds.siteId,
-      categoryId: routeIds.categoryId,
-      pledgeId: routeIds.pledgeId,
-    });
     revalidatePath("/sites");
     revalidatePath(`/sites/${routeIds.siteId}`);
     revalidatePath(
-      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`
+      `/sites/${routeIds.siteId}/categories/${routeIds.categoryId}`,
     );
 
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not void payment.",
+      error: "Could not void payment.",
     };
   }
 }
@@ -395,11 +372,11 @@ export interface PrintableReceiptData {
 }
 
 export async function getPrintableReceipt(
-  paymentId: number
+  paymentId: number,
 ): Promise<PrintableReceiptData | null> {
-  await requireActionUser();
+  await requireUser("read", true);
 
-  if (!Number.isInteger(paymentId) || paymentId <= 0) {
+  if (!id.safeParse(paymentId).success || paymentId <= 0) {
     return null;
   }
 
@@ -431,10 +408,19 @@ export async function getPrintableReceipt(
     .innerJoin(donors, eq(pledges.donorId, donors.id))
     .innerJoin(
       donationCategories,
-      eq(pledges.categoryId, donationCategories.id)
+      eq(pledges.categoryId, donationCategories.id),
     )
     .innerJoin(sites, eq(donationCategories.siteId, sites.id))
-    .where(and(eq(payments.id, paymentId), isNull(payments.deletedAt)))
+    .where(
+      and(
+        eq(payments.id, paymentId),
+        isNull(payments.deletedAt),
+        isNull(pledges.deletedAt),
+        isNull(donors.deletedAt),
+        isNull(donationCategories.deletedAt),
+        isNull(sites.deletedAt),
+      ),
+    )
     .limit(1);
 
   if (!row) return null;

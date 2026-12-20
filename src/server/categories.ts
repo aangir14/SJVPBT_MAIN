@@ -1,18 +1,14 @@
 "use server";
+import { id, routeScope } from "@/lib/validations/scope";
 
 import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, donationCategories, sites } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
-import { requireAdminUser } from "@/lib/auth";
-import { invalidateCategoryCaches } from "@/lib/cache";
+import { requireUser } from "@/lib/auth";
+
 import { rupeesToPaise } from "@/lib/money";
-import {
-  assertPermission,
-  canCreateCategory,
-  canDeleteCategory,
-  canEditCategory,
-} from "@/lib/permissions";
+
 import {
   categoryFormSchema,
   type CategoryFormValues,
@@ -21,11 +17,11 @@ import type { ActionResponse } from "./sites";
 
 export async function createCategoryAction(
   siteId: number,
-  values: CategoryFormValues
+  values: CategoryFormValues,
 ): Promise<ActionResponse<{ id: number }>> {
+  const user = await requireUser("categories");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canCreateCategory(user));
+    const scope = await routeScope();
 
     const parsed = categoryFormSchema.safeParse(values);
     if (!parsed.success) {
@@ -42,11 +38,13 @@ export async function createCategoryAction(
       : 0;
 
     const created = await db.transaction(async (tx) => {
+      if (scope.site !== id.parse(siteId)) throw new Error("Wrong site.");
       const [parentSite] = await tx
         .select({ id: sites.id })
         .from(sites)
         .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!parentSite) {
         throw new Error("Parent site not found.");
@@ -77,25 +75,24 @@ export async function createCategoryAction(
       return inserted;
     });
 
-    invalidateCategoryCaches({ siteId, categoryId: created.id });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     return { success: true, data: { id: created.id } };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not create category.",
+      error: "Could not create category.",
     };
   }
 }
 
 export async function updateCategoryAction(
   categoryId: number,
-  values: CategoryFormValues
+  values: CategoryFormValues,
 ): Promise<ActionResponse> {
+  const user = await requireUser("categories");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canEditCategory(user));
+    const scope = await routeScope();
 
     const parsed = categoryFormSchema.safeParse(values);
     if (!parsed.success) {
@@ -112,16 +109,22 @@ export async function updateCategoryAction(
       : 0;
 
     const siteId = await db.transaction(async (tx) => {
+      if (scope.category && scope.category !== categoryId)
+        throw new Error("Wrong category.");
       const [existing] = await tx
-        .select()
+        .select({ category: donationCategories })
         .from(donationCategories)
+        .innerJoin(sites, eq(sites.id, donationCategories.siteId))
         .where(
           and(
-            eq(donationCategories.id, categoryId),
-            isNull(donationCategories.deletedAt)
-          )
+            eq(donationCategories.id, id.parse(categoryId)),
+            eq(donationCategories.siteId, scope.site),
+            isNull(sites.deletedAt),
+            isNull(donationCategories.deletedAt),
+          ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Category not found.");
@@ -145,44 +148,49 @@ export async function updateCategoryAction(
         action: "update",
         entityType: "category",
         entityId: categoryId,
-        before: existing,
+        before: existing.category,
         after: updated,
       });
 
-      return existing.siteId;
+      return existing.category.siteId;
     });
 
-    invalidateCategoryCaches({ siteId, categoryId });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     revalidatePath(`/sites/${siteId}/categories/${categoryId}`);
     return { success: true };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not update category.",
+      error: "Could not update category.",
     };
   }
 }
 
 export async function softDeleteCategoryAction(
-  categoryId: number
+  categoryId: number,
 ): Promise<ActionResponse<{ siteId: number }>> {
+  const user = await requireUser("delete");
   try {
-    const user = await requireAdminUser();
-    assertPermission(canDeleteCategory(user));
+    const scope = await routeScope();
 
     const siteId = await db.transaction(async (tx) => {
+      if (scope.category && scope.category !== categoryId)
+        throw new Error("Wrong category.");
       const [existing] = await tx
-        .select()
+        .select({ category: donationCategories })
         .from(donationCategories)
+        .innerJoin(sites, eq(sites.id, donationCategories.siteId))
         .where(
           and(
-            eq(donationCategories.id, categoryId),
-            isNull(donationCategories.deletedAt)
-          )
+            eq(donationCategories.id, id.parse(categoryId)),
+            eq(donationCategories.siteId, scope.site),
+            isNull(sites.deletedAt),
+            isNull(donationCategories.deletedAt),
+          ),
         )
-        .limit(1);
+        .limit(1)
+        .for("update");
 
       if (!existing) {
         throw new Error("Category not found.");
@@ -199,21 +207,20 @@ export async function softDeleteCategoryAction(
         action: "soft_delete",
         entityType: "category",
         entityId: categoryId,
-        before: existing,
+        before: existing.category,
         after: deleted,
       });
 
-      return existing.siteId;
+      return existing.category.siteId;
     });
 
-    invalidateCategoryCaches({ siteId, categoryId });
     revalidatePath("/sites");
     revalidatePath(`/sites/${siteId}`);
     return { success: true, data: { siteId } };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err instanceof Error ? err.message : "Could not delete category.",
+      error: "Could not delete category.",
     };
   }
 }

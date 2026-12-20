@@ -1,27 +1,25 @@
 import { z } from "zod";
 import { parseRupeesToPaise } from "@/lib/money";
 
-const DATE_REQUIRED = z
-  .string()
-  .trim()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "Please choose a valid date.");
+const DATE_REQUIRED = z.iso.date();
 
 const DATE_OR_EMPTY = z
   .string()
-  .trim()
-  .refine((val) => val === "" || /^\d{4}-\d{2}-\d{2}$/.test(val), {
+  .max(10)
+  .refine((val) => val === "" || z.iso.date().safeParse(val).success, {
     message: "Please choose a valid date.",
   });
 
 const POSITIVE_RUPEES = z
   .string()
   .trim()
+  .max(18)
   .refine(
     (val) => {
       const paise = parseRupeesToPaise(val);
       return paise !== null && paise > 0;
     },
-    { message: "Enter an amount greater than ₹0." }
+    { message: "Enter an amount greater than ₹0." },
   );
 
 export const donorFormSchema = z.object({
@@ -34,10 +32,11 @@ export const donorFormSchema = z.object({
   altPhone: z.string().trim().max(30, "Alternate phone is too long."),
   email: z
     .string()
+    .max(254)
     .trim()
     .refine(
       (val) => val === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val),
-      "Enter a valid email address."
+      "Enter a valid email address.",
     ),
   address: z.string().trim().max(400, "Address is too long."),
   city: z.string().trim().max(120, "City is too long."),
@@ -49,8 +48,8 @@ export type DonorFormValues = z.infer<typeof donorFormSchema>;
 export const createPledgeFormSchema = z
   .object({
     donorMode: z.enum(["existing", "new"]),
-    existingDonorId: z.string().trim(),
-    newDonor: donorFormSchema,
+    existingDonorId: z.string().trim().max(10),
+    newDonor: donorFormSchema.extend({ fullName: z.string().trim().max(160) }),
     pledgedAmountRupees: POSITIVE_RUPEES,
     pledgeDate: DATE_REQUIRED,
     dueDate: DATE_OR_EMPTY,

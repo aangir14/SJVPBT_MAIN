@@ -405,6 +405,7 @@ function PledgeDetailSheetBody({
 
           {voidingPaymentId !== null ? (
             <VoidPaymentPanel
+              pledgeId={pledge.pledgeId}
               paymentId={voidingPaymentId}
               onCancel={() => setVoidingPaymentId(null)}
               onVoided={async () => {
@@ -1095,10 +1096,12 @@ function RevisePledgeForm({
 }
 
 function VoidPaymentPanel({
+  pledgeId,
   paymentId,
   onCancel,
   onVoided,
 }: {
+  pledgeId: number;
   paymentId: number;
   onCancel: () => void;
   onVoided: () => Promise<void>;
@@ -1118,7 +1121,7 @@ function VoidPaymentPanel({
   const onSubmit = (values: VoidPaymentFormValues) => {
     setServerError(null);
     startTransition(async () => {
-      const result = await voidPaymentAction(paymentId, values);
+      const result = await voidPaymentAction(pledgeId, paymentId, values);
       if (!result.success) {
         setServerError(result.error ?? "Could not void payment.");
         return;
@@ -1219,7 +1222,7 @@ function EditDonorForm({
       const result = await updateDonorAction(
         pledge.donorId,
         values,
-        `/sites/${pledge.siteId}/categories/${pledge.categoryId}`
+        pledge.pledgeId
       );
       if (!result.success) {
         setServerError(result.error ?? "Could not update donor.");

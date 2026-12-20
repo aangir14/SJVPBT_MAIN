@@ -23,7 +23,10 @@ export function AppHeader({ user }: AppHeaderProps) {
             <span className="truncate">{APP_CONFIG.shortName}</span>
           </Link>
 
-          <nav aria-label="Primary" className="hidden sm:flex items-center gap-1">
+          <nav
+            aria-label="Primary"
+            className="hidden sm:flex items-center gap-1"
+          >
             <Link
               href="/sites"
               className="rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
@@ -50,7 +53,17 @@ export function AppHeader({ user }: AppHeaderProps) {
             <summary className="cursor-pointer">Account</summary>
             <div className="absolute right-0 mt-2 grid min-w-44 gap-3 rounded-lg border bg-card p-4 shadow">
               <Link href="/change-password">Change password</Link>
-              {user.role === "admin" && <Link href="/admin/users">Users</Link>}
+              {user.role === "admin" && (
+                <>
+                  <Link href="/admin/users" prefetch={false}>
+                    Users
+                  </Link>
+                  <Link href="/admin/audit" prefetch={false}>
+                    Audit log
+                  </Link>
+                  <a href="/api/export">Export CSV</a>
+                </>
+              )}
             </div>
           </details>
           <form action={logoutAction}>

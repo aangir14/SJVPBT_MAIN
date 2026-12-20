@@ -3,8 +3,8 @@ import { parseRupeesToPaise } from "@/lib/money";
 
 const DATE_OR_EMPTY = z
   .string()
-  .trim()
-  .refine((val) => val === "" || /^\d{4}-\d{2}-\d{2}$/.test(val), {
+  .max(10)
+  .refine((val) => val === "" || z.iso.date().safeParse(val).success, {
     message: "Use YYYY-MM-DD format.",
   });
 
@@ -34,20 +34,26 @@ export const categoryFormSchema = z.object({
   targetAmountRupees: z
     .string()
     .trim()
+    .max(18)
     .refine(
       (val) => {
         const paise = parseRupeesToPaise(val);
         return paise !== null && paise > 0;
       },
-      { message: "Enter a valid target amount greater than ₹0." }
+      { message: "Enter a valid target amount greater than ₹0." },
     ),
   status: z.enum(["active", "completed", "on_hold"]),
   displayOrder: z
     .string()
     .trim()
+    .max(10)
     .refine(
-      (val) => val === "" || (/^\d+$/.test(val) && Number.parseInt(val, 10) >= 0),
-      { message: "Display order must be 0 or a positive whole number." }
+      (val) =>
+        val === "" ||
+        (Number(val) <= 2147483647 &&
+          /^\d+$/.test(val) &&
+          Number.parseInt(val, 10) >= 0),
+      { message: "Display order must be 0 or a positive whole number." },
     ),
   notes: z.string().trim().max(2000, "Notes are too long."),
 });
