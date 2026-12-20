@@ -1,10 +1,11 @@
 import "server-only";
+import { read } from "@/db";
 import { createHash, randomBytes } from "node:crypto";
 import { runtimeEnv } from "../env";
 import { cache } from "react";
 import { and, eq, isNull, lt, sql, or } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
-import { db, dbRead, loginAttempts, sessions, users } from "@/db";
+import { transaction, loginAttempts, sessions, users } from "@/db";
 import { writeAuditLog } from "../audit";
 import { failedAttempt, sessionValid } from "./policy";
 import { verifyPassword } from "./password";
@@ -21,8 +22,6 @@ const digest = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 const dummy =
   "$argon2id$v=19$m=19456,t=2,p=1$Y05NZZsYmN+FtfZpQBlJ1A$CLD14vX+KClCVtPscuSw+7onlmWEMIEOCjdCAOjpQv8";
-const { SESSION_IDLE_MINUTES: idle, SESSION_ABSOLUTE_HOURS: absolute } =
-  runtimeEnv();
 
 export async function clearCookie() {
   (await cookies()).set(cookieName, "", { ...options, maxAge: 0 });
@@ -30,47 +29,54 @@ export async function clearCookie() {
 
 // React deduplicates within one render only. No cross-request session cache.
 export const getSession = cache(async () => {
+  const { SESSION_IDLE_MINUTES: idle } = runtimeEnv();
   const token = (await cookies()).get(cookieName)?.value;
   if (!token || !/^[\w-]{43}$/.test(token)) return null;
-  const [row] = await dbRead
-    .select({
-      id: sessions.id,
-      revokedAt: sessions.revokedAt,
-      lastSeenAt: sessions.lastSeenAt,
-      absoluteExpiresAt: sessions.absoluteExpiresAt,
-      isActive: users.isActive,
-      user: {
-        id: users.id,
-        role: users.role,
-        username: users.username,
-        displayName: users.displayName,
-        mustChangePassword: users.mustChangePassword,
-      },
-    })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.userId))
-    .where(eq(sessions.tokenHash, digest(token)));
+  const [row] = await read((db) =>
+    db
+      .select({
+        id: sessions.id,
+        revokedAt: sessions.revokedAt,
+        lastSeenAt: sessions.lastSeenAt,
+        absoluteExpiresAt: sessions.absoluteExpiresAt,
+        isActive: users.isActive,
+        user: {
+          id: users.id,
+          role: users.role,
+          username: users.username,
+          displayName: users.displayName,
+          mustChangePassword: users.mustChangePassword,
+        },
+      })
+      .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .where(eq(sessions.tokenHash, digest(token))),
+  );
   const now = Date.now();
   if (!row || !sessionValid(row, now, idle)) return null;
   if (now - row.lastSeenAt.getTime() >= 60_000) {
-    await db
-      .update(sessions)
-      .set({ lastSeenAt: new Date(now) })
-      .where(
-        and(
-          eq(sessions.id, row.id),
-          eq(sessions.lastSeenAt, row.lastSeenAt),
-          isNull(sessions.revokedAt),
+    await transaction((tx) =>
+      tx
+        .update(sessions)
+        .set({ lastSeenAt: new Date(now) })
+        .where(
+          and(
+            eq(sessions.id, row.id),
+            eq(sessions.lastSeenAt, row.lastSeenAt),
+            isNull(sessions.revokedAt),
+          ),
         ),
-      );
+    );
   }
   return { id: row.id, user: row.user };
 });
 
 export async function signIn(username: string, password: string) {
+  const { SESSION_IDLE_MINUTES: idle, SESSION_ABSOLUTE_HOURS: absolute } =
+    runtimeEnv();
   const token = randomBytes(32).toString("base64url");
   const h = await headers();
-  const result = await db.transaction(async (tx) => {
+  const result = await transaction(async (tx) => {
     await tx.insert(loginAttempts).values({ username }).onConflictDoNothing();
     const match = eq(loginAttempts.username, username);
     const [attempt] = await tx

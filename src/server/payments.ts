@@ -1,12 +1,12 @@
 "use server";
+import { read } from "@/db";
 import { id, checkPledge } from "@/lib/validations/scope";
 
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { PaymentMode, PledgeChangeType } from "@/config/app";
 import {
-  db,
-  dbRead,
+  transaction,
   donationCategories,
   donors,
   payments,
@@ -65,44 +65,47 @@ async function fetchPledgeDrawerDetails(
   pledgeId: number,
 ): Promise<PledgeDrawerDetails> {
   await requireUser("read", true);
-  const [paymentRows, logRows] = await dbRead.batch([
-    dbRead
-      .select({
-        id: payments.id,
-        pledgeId: payments.pledgeId,
-        amountPaise: payments.amountPaise,
-        paymentDate: payments.paymentDate,
-        paymentMode: payments.paymentMode,
-        receiptNumber: payments.receiptNumber,
-        referenceNo: payments.referenceNo,
-        receivedByUserId: payments.receivedByUserId,
-        receivedByName: users.displayName,
-        notes: payments.notes,
-        voidedAt: payments.voidedAt,
-        voidReason: payments.voidReason,
-      })
-      .from(payments)
-      .innerJoin(users, eq(payments.receivedByUserId, users.id))
-      .where(and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt)))
-      .orderBy(desc(payments.paymentDate), desc(payments.id)),
-    dbRead
-      .select({
-        id: pledgeLogs.id,
-        pledgeId: pledgeLogs.pledgeId,
-        changeType: pledgeLogs.changeType,
-        previousAmountPaise: pledgeLogs.previousAmountPaise,
-        newAmountPaise: pledgeLogs.newAmountPaise,
-        deltaPaise: pledgeLogs.deltaPaise,
-        effectiveDate: pledgeLogs.effectiveDate,
-        reason: pledgeLogs.reason,
-        changedByName: users.displayName,
-        createdAt: pledgeLogs.createdAt,
-      })
-      .from(pledgeLogs)
-      .innerJoin(users, eq(pledgeLogs.changedByUserId, users.id))
-      .where(eq(pledgeLogs.pledgeId, pledgeId))
-      .orderBy(desc(pledgeLogs.effectiveDate), desc(pledgeLogs.id)),
-  ]);
+  const [paymentRows, logRows] = await transaction(async (tx) => {
+    await checkPledge(tx, pledgeId);
+    return [
+      await tx
+        .select({
+          id: payments.id,
+          pledgeId: payments.pledgeId,
+          amountPaise: payments.amountPaise,
+          paymentDate: payments.paymentDate,
+          paymentMode: payments.paymentMode,
+          receiptNumber: payments.receiptNumber,
+          referenceNo: payments.referenceNo,
+          receivedByUserId: payments.receivedByUserId,
+          receivedByName: users.displayName,
+          notes: payments.notes,
+          voidedAt: payments.voidedAt,
+          voidReason: payments.voidReason,
+        })
+        .from(payments)
+        .innerJoin(users, eq(payments.receivedByUserId, users.id))
+        .where(and(eq(payments.pledgeId, pledgeId), isNull(payments.deletedAt)))
+        .orderBy(desc(payments.paymentDate), desc(payments.id)),
+      await tx
+        .select({
+          id: pledgeLogs.id,
+          pledgeId: pledgeLogs.pledgeId,
+          changeType: pledgeLogs.changeType,
+          previousAmountPaise: pledgeLogs.previousAmountPaise,
+          newAmountPaise: pledgeLogs.newAmountPaise,
+          deltaPaise: pledgeLogs.deltaPaise,
+          effectiveDate: pledgeLogs.effectiveDate,
+          reason: pledgeLogs.reason,
+          changedByName: users.displayName,
+          createdAt: pledgeLogs.createdAt,
+        })
+        .from(pledgeLogs)
+        .innerJoin(users, eq(pledgeLogs.changedByUserId, users.id))
+        .where(eq(pledgeLogs.pledgeId, pledgeId))
+        .orderBy(desc(pledgeLogs.effectiveDate), desc(pledgeLogs.id)),
+    ] as const;
+  });
 
   return {
     installments: paymentRows.map((r) => ({
@@ -124,8 +127,6 @@ export async function getPledgeDrawerDetailsAction(
 ): Promise<ActionResponse<PledgeDrawerDetails>> {
   await requireUser("read");
   try {
-    await db.transaction((tx) => checkPledge(tx, pledgeId));
-
     if (!id.safeParse(pledgeId).success || pledgeId <= 0) {
       return { success: false, error: "Invalid pledge." };
     }
@@ -150,17 +151,19 @@ export async function checkReceiptNumberExistsAction(
     return { exists: false };
   }
 
-  const [match] = await dbRead
-    .select({ id: payments.id })
-    .from(payments)
-    .where(
-      and(
-        eq(payments.receiptNumber, trimmed),
-        isNull(payments.deletedAt),
-        isNull(payments.voidedAt),
-      ),
-    )
-    .limit(1);
+  const [match] = await read((db) =>
+    db
+      .select({ id: payments.id })
+      .from(payments)
+      .where(
+        and(
+          eq(payments.receiptNumber, trimmed),
+          isNull(payments.deletedAt),
+          isNull(payments.voidedAt),
+        ),
+      )
+      .limit(1),
+  );
 
   return { exists: Boolean(match) };
 }
@@ -188,7 +191,7 @@ export async function createPaymentAction(
       };
     }
 
-    const result = await db.transaction(async (tx) => {
+    const result = await transaction(async (tx) => {
       await checkPledge(tx, pledgeId);
       const [pledgeRow] = await tx
         .select({
@@ -277,7 +280,7 @@ export async function voidPaymentAction(
 
     const reason = parsed.data.voidReason;
 
-    const routeIds = await db.transaction(async (tx) => {
+    const routeIds = await transaction(async (tx) => {
       await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
@@ -380,48 +383,50 @@ export async function getPrintableReceipt(
     return null;
   }
 
-  const [row] = await dbRead
-    .select({
-      paymentId: payments.id,
-      receiptNumber: payments.receiptNumber,
-      paymentDate: payments.paymentDate,
-      paymentMode: payments.paymentMode,
-      amountPaise: payments.amountPaise,
-      referenceNo: payments.referenceNo,
-      notes: payments.notes,
-      voidedAt: payments.voidedAt,
-      voidReason: payments.voidReason,
-      receivedByName: users.displayName,
-      donorName: donors.fullName,
-      donorPhone: donors.phone,
-      donorAddress: donors.address,
-      donorCity: donors.city,
-      siteId: sites.id,
-      siteName: sites.name,
-      categoryId: donationCategories.id,
-      categoryName: donationCategories.name,
-      pledgedAmountPaise: pledges.pledgedAmountPaise,
-    })
-    .from(payments)
-    .innerJoin(users, eq(payments.receivedByUserId, users.id))
-    .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
-    .innerJoin(donors, eq(pledges.donorId, donors.id))
-    .innerJoin(
-      donationCategories,
-      eq(pledges.categoryId, donationCategories.id),
-    )
-    .innerJoin(sites, eq(donationCategories.siteId, sites.id))
-    .where(
-      and(
-        eq(payments.id, paymentId),
-        isNull(payments.deletedAt),
-        isNull(pledges.deletedAt),
-        isNull(donors.deletedAt),
-        isNull(donationCategories.deletedAt),
-        isNull(sites.deletedAt),
-      ),
-    )
-    .limit(1);
+  const [row] = await read((db) =>
+    db
+      .select({
+        paymentId: payments.id,
+        receiptNumber: payments.receiptNumber,
+        paymentDate: payments.paymentDate,
+        paymentMode: payments.paymentMode,
+        amountPaise: payments.amountPaise,
+        referenceNo: payments.referenceNo,
+        notes: payments.notes,
+        voidedAt: payments.voidedAt,
+        voidReason: payments.voidReason,
+        receivedByName: users.displayName,
+        donorName: donors.fullName,
+        donorPhone: donors.phone,
+        donorAddress: donors.address,
+        donorCity: donors.city,
+        siteId: sites.id,
+        siteName: sites.name,
+        categoryId: donationCategories.id,
+        categoryName: donationCategories.name,
+        pledgedAmountPaise: pledges.pledgedAmountPaise,
+      })
+      .from(payments)
+      .innerJoin(users, eq(payments.receivedByUserId, users.id))
+      .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
+      .innerJoin(donors, eq(pledges.donorId, donors.id))
+      .innerJoin(
+        donationCategories,
+        eq(pledges.categoryId, donationCategories.id),
+      )
+      .innerJoin(sites, eq(donationCategories.siteId, sites.id))
+      .where(
+        and(
+          eq(payments.id, paymentId),
+          isNull(payments.deletedAt),
+          isNull(pledges.deletedAt),
+          isNull(donors.deletedAt),
+          isNull(donationCategories.deletedAt),
+          isNull(sites.deletedAt),
+        ),
+      )
+      .limit(1),
+  );
 
   if (!row) return null;
 

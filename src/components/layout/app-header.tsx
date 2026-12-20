@@ -61,6 +61,9 @@ export function AppHeader({ user }: AppHeaderProps) {
                   <Link href="/admin/audit" prefetch={false}>
                     Audit log
                   </Link>
+                  <Link href="/admin/system" prefetch={false}>
+                    System
+                  </Link>
                   <a href="/api/export">Export CSV</a>
                 </>
               )}

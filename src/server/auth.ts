@@ -3,7 +3,7 @@
 import { and, eq, ne, isNull } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { db, sessions, users } from "@/db";
+import { transaction, sessions, users } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser, getSession } from "@/lib/auth";
 import { signIn, clearCookie } from "@/lib/auth/session";
@@ -29,7 +29,7 @@ export async function logoutAction() {
   const user = await requireUser("account");
   const session = await getSession();
   if (session)
-    await db.transaction(async (tx) => {
+    await transaction(async (tx) => {
       await tx
         .delete(sessions)
         .where(and(eq(sessions.id, session.id), eq(sessions.userId, user.id)));
@@ -57,7 +57,7 @@ export async function changePasswordAction(form: FormData) {
   const { current, password } = input.data;
   if (password === current || passwordError(user.username, password))
     redirect("/change-password?error=weak");
-  const changed = await db.transaction(async (tx) => {
+  const changed = await transaction(async (tx) => {
     const [row] = await tx
       .select()
       .from(users)

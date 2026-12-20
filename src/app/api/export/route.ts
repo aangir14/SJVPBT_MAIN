@@ -1,5 +1,12 @@
 import { asc, getTableColumns, gt } from "drizzle-orm";
-import { db, donationCategories, donors, payments, pledges, sites } from "@/db";
+import {
+  transaction,
+  donationCategories,
+  donors,
+  payments,
+  pledges,
+  sites,
+} from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { csvRow } from "@/lib/csv";
@@ -21,56 +28,54 @@ export async function GET() {
       ),
     ),
   ];
-  await writeAuditLog(db, {
-    userId: user.id,
-    entityId: 0,
-    entityType: "export",
-    action: "export",
-    after: { format: "csv", tables: Object.keys(tables) },
-  });
+  await transaction((tx) =>
+    writeAuditLog(tx, {
+      userId: user.id,
+      entityId: 0,
+      entityType: "export",
+      action: "export",
+      after: { format: "csv", tables: Object.keys(tables) },
+    }),
+  );
 
   const { readable, writable } = new TransformStream<Uint8Array>();
   const writer = writable.getWriter();
   const encoder = new TextEncoder();
   const send = (text: string) => writer.write(encoder.encode(text));
   // Once bytes have been emitted this operation must never be replayed.
-  void db
-    .transaction(
-      async (tx) => {
-        await send("\uFEFF" + csvRow(["table", "paymentState", ...columns]));
-        for (const [name, table] of Object.entries(tables)) {
-          let last = 0;
-          while (true) {
-            const rows: Record<string, unknown>[] = await tx
-              .select()
-              .from(table)
-              .where(gt(table.id, last))
-              .orderBy(asc(table.id))
-              .limit(200);
-            if (!rows.length) break;
-            await send(
-              rows
-                .map((row) =>
-                  csvRow([
-                    name,
-                    name === "payments"
-                      ? row.voidedAt
-                        ? "VOIDED"
-                        : row.deletedAt
-                          ? "DELETED"
-                          : "ACTIVE"
-                      : "",
-                    ...columns.map((key) => row[key]),
-                  ]),
-                )
-                .join(""),
-            );
-            last = Number(rows[rows.length - 1].id);
-          }
-        }
-      },
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    )
+  void transaction(async (tx) => {
+    await send("\uFEFF" + csvRow(["table", "paymentState", ...columns]));
+    for (const [name, table] of Object.entries(tables)) {
+      let last = 0;
+      while (true) {
+        const rows: Record<string, unknown>[] = await tx
+          .select()
+          .from(table)
+          .where(gt(table.id, last))
+          .orderBy(asc(table.id))
+          .limit(200);
+        if (!rows.length) break;
+        await send(
+          rows
+            .map((row) =>
+              csvRow([
+                name,
+                name === "payments"
+                  ? row.voidedAt
+                    ? "VOIDED"
+                    : row.deletedAt
+                      ? "DELETED"
+                      : "ACTIVE"
+                  : "",
+                ...columns.map((key) => row[key]),
+              ]),
+            )
+            .join(""),
+        );
+        last = Number(rows[rows.length - 1].id);
+      }
+    }
+  }, "stream")
     .then(() => writer.close())
     .catch(() => writer.abort(new Error("Export interrupted.")));
   return new Response(readable, {

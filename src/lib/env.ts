@@ -10,7 +10,7 @@ const schema = z.object({
         return (
           ["postgres:", "postgresql:"].includes(url.protocol) &&
           !!url.hostname &&
-          !!url.username &&
+          url.username === "app_runtime" &&
           !!url.password &&
           url.pathname.length > 1 &&
           (!url.hostname.endsWith(".neon.tech") ||

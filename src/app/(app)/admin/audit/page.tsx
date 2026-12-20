@@ -1,7 +1,8 @@
 import Link from "next/link";
+import { read } from "@/db";
 import { and, desc, eq, gte, lt } from "drizzle-orm";
 import { z } from "zod";
-import { auditLogs, db, users } from "@/db";
+import { auditLogs, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,24 +23,30 @@ export default async function Audit({
   await requireUser("audit", true);
   const { user, action, date, before } = filters.parse(await searchParams);
   const start = new Date(date + "T00:00:00+05:30");
-  const people = await db
-    .select({ id: users.id, username: users.username })
-    .from(users)
-    .orderBy(users.username);
-  const rows = await db
-    .select()
-    .from(auditLogs)
-    .where(
-      and(
-        user ? eq(auditLogs.userId, Number(user)) : undefined,
-        action ? eq(auditLogs.action, action) : undefined,
-        date ? gte(auditLogs.createdAt, start) : undefined,
-        date ? lt(auditLogs.createdAt, new Date(+start + 86400000)) : undefined,
-        lt(auditLogs.id, before),
-      ),
-    )
-    .orderBy(desc(auditLogs.id))
-    .limit(101);
+  const people = await read((db) =>
+    db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .orderBy(users.username),
+  );
+  const rows = await read((db) =>
+    db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          user ? eq(auditLogs.userId, Number(user)) : undefined,
+          action ? eq(auditLogs.action, action) : undefined,
+          date ? gte(auditLogs.createdAt, start) : undefined,
+          date
+            ? lt(auditLogs.createdAt, new Date(+start + 86400000))
+            : undefined,
+          lt(auditLogs.id, before),
+        ),
+      )
+      .orderBy(desc(auditLogs.id))
+      .limit(101),
+  );
   return (
     <section className="space-y-4">
       <h1 className="text-2xl font-semibold">Audit log</h1>

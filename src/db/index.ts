@@ -1,101 +1,94 @@
 import "server-only";
-import { neon, neonConfig, Pool } from "@neondatabase/serverless";
-import { drizzle as drizzleHttp, type NeonHttpDatabase } from "drizzle-orm/neon-http";
-import { drizzle, type NeonDatabase } from "drizzle-orm/neon-serverless";
-import ws from "ws";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { runtimeEnv } from "@/lib/env";
+import { connectionError, retry } from "./retry";
 import * as schema from "./schema";
 
-// Required by @neondatabase/serverless Pool when running in Node.js (outside Edge).
-// Using Pool + WebSockets enables full interactive db.transaction() support for writes.
-neonConfig.webSocketConstructor = ws;
+function connect() {
+  const url = new URL(runtimeEnv().DATABASE_URL);
+  // pg connection-string SSL parameters override the explicit ssl object.
+  const channelBinding = url.searchParams.get("channel_binding") === "require";
+  url.search = "";
+  const pool = new Pool({
+    connectionString: url.toString(),
+    ssl: { rejectUnauthorized: true },
+    enableChannelBinding: channelBinding,
+    max: 3,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 20000,
+    query_timeout: 15000,
+    application_name: "donations",
+  });
+  pool.on("error", (error) =>
+    console.error("Idle database connection closed", error.name),
+  );
+  return { pool, database: drizzle({ client: pool, schema }) };
+}
 
-type AppDatabase = NeonDatabase<typeof schema> & { $client: Pool };
-type AppReadDatabase = NeonHttpDatabase<typeof schema>;
-
-const globalForDb = globalThis as unknown as {
-  pool?: Pool;
-  db?: AppDatabase;
-  dbRead?: AppReadDatabase;
+const state = globalThis as typeof globalThis & {
+  donationDb?: ReturnType<typeof connect>;
+  donationSignals?: boolean;
 };
 
-/**
- * Lazily creates and caches the Drizzle + Neon Pool instance (supports interactive transactions).
- */
-export function getDb(): AppDatabase {
-  if (globalForDb.db) {
-    return globalForDb.db;
-  }
-
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    throw new Error(
-      "DATABASE_URL is not set. Add your pooled Neon Postgres connection string to .env.local."
-    );
-  }
-
-  const pool =
-    globalForDb.pool ??
-    new Pool({
-      connectionString,
-    });
-
-  const instance = drizzle({ client: pool, schema });
-
-  if (process.env.NODE_ENV !== "production") {
-    globalForDb.pool = pool;
-    globalForDb.db = instance;
-  }
-
-  return instance;
+function runtime() {
+  return (state.donationDb ??= connect());
 }
 
-/**
- * Lazily creates and caches a stateless Neon HTTP Drizzle instance for fast read queries
- * and `dbRead.batch([...])` without WebSocket handshake overhead.
- */
-export function getReadDb(): AppReadDatabase {
-  if (globalForDb.dbRead) {
-    return globalForDb.dbRead;
-  }
+export type DbClient = ReturnType<typeof connect>["database"];
+type Tx = Parameters<Parameters<DbClient["transaction"]>[0]>[0];
 
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    throw new Error(
-      "DATABASE_URL is not set. Add your pooled Neon Postgres connection string to .env.local."
-    );
-  }
-
-  const sqlClient = neon(connectionString);
-  const instance = drizzleHttp({ client: sqlClient, schema });
-
-  if (process.env.NODE_ENV !== "production") {
-    globalForDb.dbRead = instance;
-  }
-
-  return instance;
+export function read<T>(fn: (db: Pick<DbClient, "select">) => Promise<T>) {
+  return retry(() => fn(runtime().database));
 }
 
-/**
- * Transactional Drizzle client (Neon WebSocket Pool) — use for writes and db.transaction().
- */
-export const db: AppDatabase = new Proxy({} as AppDatabase, {
-  get(_target, prop, receiver) {
-    const instance = getDb();
-    const value = Reflect.get(instance, prop, receiver);
-    return typeof value === "function" ? value.bind(instance) : value;
-  },
-});
+export function transaction<T>(
+  fn: (tx: Tx) => Promise<T>,
+  mode: "write" | "snapshot" | "stream" = "write",
+) {
+  let canReplay = true;
+  return retry(
+    async () => {
+      const client = await runtime().pool.connect();
+      let discard = false;
+      try {
+        const db = drizzle({ client, schema });
+        return await db.transaction(
+          async (tx) => {
+            if (mode === "stream") canReplay = false;
+            const result = await fn(tx);
+            // Drizzle sends COMMIT after this callback. A lost acknowledgement is ambiguous.
+            canReplay = false;
+            return result;
+          },
+          mode === "write"
+            ? undefined
+            : { isolationLevel: "repeatable read", accessMode: "read only" },
+        );
+      } catch (error) {
+        discard = connectionError(error) || !canReplay;
+        throw error;
+      } finally {
+        client.release(discard);
+      }
+    },
+    () => canReplay,
+  );
+}
 
-/**
- * Stateless HTTP Drizzle client (Neon HTTP) — use for read queries and dbRead.batch([...]).
- */
-export const dbRead: AppReadDatabase = new Proxy({} as AppReadDatabase, {
-  get(_target, prop, receiver) {
-    const instance = getReadDb();
-    const value = Reflect.get(instance, prop, receiver);
-    return typeof value === "function" ? value.bind(instance) : value;
-  },
-});
+export async function closePool() {
+  await state.donationDb?.pool.end();
+  console.info("Donation database pool closed");
+}
 
-export type DbClient = AppDatabase;
+export function registerShutdown() {
+  if (state.donationSignals) return;
+  state.donationSignals = true;
+  const shutdown = () => {
+    void closePool().catch(() => console.error("Database shutdown failed"));
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
+
 export * from "./schema";

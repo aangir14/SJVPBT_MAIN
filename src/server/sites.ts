@@ -1,4 +1,5 @@
 "use server";
+import { activePledge, receivedPayment } from "@/db/active";
 import { id } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
@@ -6,8 +7,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { CategoryStatus, SiteStatus } from "@/config/app";
 import {
-  db,
-  dbRead,
+  transaction,
   donationCategories,
   donors,
   payments,
@@ -68,34 +68,38 @@ export interface ActionResponse<T = undefined> {
 export async function listSitesWithStats(): Promise<SiteWithStats[]> {
   await requireUser("read", true);
   const [activeSites, activeCategories, activePledges, paymentSums] =
-    await dbRead.batch([
-      dbRead
-        .select()
-        .from(sites)
-        .where(isNull(sites.deletedAt))
-        .orderBy(asc(sites.id)),
-      dbRead
-        .select()
-        .from(donationCategories)
-        .where(isNull(donationCategories.deletedAt)),
-      dbRead
-        .select({
-          id: pledges.id,
-          categoryId: pledges.categoryId,
-          pledgedAmountPaise: pledges.pledgedAmountPaise,
-        })
-        .from(pledges)
-        .innerJoin(donors, eq(pledges.donorId, donors.id))
-        .where(and(isNull(pledges.deletedAt), isNull(donors.deletedAt))),
-      dbRead
-        .select({
-          pledgeId: payments.pledgeId,
-          paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
-        })
-        .from(payments)
-        .where(and(isNull(payments.deletedAt), isNull(payments.voidedAt)))
-        .groupBy(payments.pledgeId),
-    ]);
+    await transaction(
+      async (tx) =>
+        [
+          await tx
+            .select()
+            .from(sites)
+            .where(isNull(sites.deletedAt))
+            .orderBy(asc(sites.id)),
+          await tx
+            .select()
+            .from(donationCategories)
+            .where(isNull(donationCategories.deletedAt)),
+          await tx
+            .select({
+              id: pledges.id,
+              categoryId: pledges.categoryId,
+              pledgedAmountPaise: pledges.pledgedAmountPaise,
+            })
+            .from(pledges)
+            .innerJoin(donors, eq(pledges.donorId, donors.id))
+            .where(activePledge),
+          await tx
+            .select({
+              pledgeId: payments.pledgeId,
+              paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
+            })
+            .from(payments)
+            .where(receivedPayment)
+            .groupBy(payments.pledgeId),
+        ] as const,
+      "snapshot",
+    );
 
   if (activeSites.length === 0) {
     return [];
@@ -176,68 +180,68 @@ export async function listSitesWithStats(): Promise<SiteWithStats[]> {
 
 async function fetchSiteDetail(siteId: number): Promise<SiteDetailData | null> {
   await requireUser("read", true);
-  const [siteRows, categories, activePledges, paymentSums] = await dbRead.batch(
-    [
-      dbRead
-        .select()
-        .from(sites)
-        .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
-        .limit(1),
-      dbRead
-        .select()
-        .from(donationCategories)
-        .where(
-          and(
-            eq(donationCategories.siteId, siteId),
-            isNull(donationCategories.deletedAt),
+  const [siteRows, categories, activePledges, paymentSums] = await transaction(
+    async (tx) =>
+      [
+        await tx
+          .select()
+          .from(sites)
+          .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
+          .limit(1),
+        await tx
+          .select()
+          .from(donationCategories)
+          .where(
+            and(
+              eq(donationCategories.siteId, siteId),
+              isNull(donationCategories.deletedAt),
+            ),
+          )
+          .orderBy(
+            asc(donationCategories.displayOrder),
+            asc(donationCategories.id),
           ),
-        )
-        .orderBy(
-          asc(donationCategories.displayOrder),
-          asc(donationCategories.id),
-        ),
-      dbRead
-        .select({
-          id: pledges.id,
-          categoryId: pledges.categoryId,
-          pledgedAmountPaise: pledges.pledgedAmountPaise,
-        })
-        .from(pledges)
-        .innerJoin(
-          donationCategories,
-          eq(pledges.categoryId, donationCategories.id),
-        )
-        .innerJoin(donors, eq(pledges.donorId, donors.id))
-        .where(
-          and(
-            eq(donationCategories.siteId, siteId),
-            isNull(donationCategories.deletedAt),
-            isNull(pledges.deletedAt),
-            isNull(donors.deletedAt),
+        await tx
+          .select({
+            id: pledges.id,
+            categoryId: pledges.categoryId,
+            pledgedAmountPaise: pledges.pledgedAmountPaise,
+          })
+          .from(pledges)
+          .innerJoin(
+            donationCategories,
+            eq(pledges.categoryId, donationCategories.id),
+          )
+          .innerJoin(donors, eq(pledges.donorId, donors.id))
+          .where(
+            and(
+              eq(donationCategories.siteId, siteId),
+              isNull(donationCategories.deletedAt),
+              activePledge,
+            ),
           ),
-        ),
-      dbRead
-        .select({
-          pledgeId: payments.pledgeId,
-          paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
-        })
-        .from(payments)
-        .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
-        .innerJoin(
-          donationCategories,
-          eq(pledges.categoryId, donationCategories.id),
-        )
-        .where(
-          and(
-            eq(donationCategories.siteId, siteId),
-            isNull(donationCategories.deletedAt),
-            isNull(pledges.deletedAt),
-            isNull(payments.deletedAt),
-            isNull(payments.voidedAt),
-          ),
-        )
-        .groupBy(payments.pledgeId),
-    ],
+        await tx
+          .select({
+            pledgeId: payments.pledgeId,
+            paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
+          })
+          .from(payments)
+          .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
+          .innerJoin(
+            donationCategories,
+            eq(pledges.categoryId, donationCategories.id),
+          )
+          .where(
+            and(
+              eq(donationCategories.siteId, siteId),
+              isNull(donationCategories.deletedAt),
+              isNull(pledges.deletedAt),
+              receivedPayment,
+            ),
+          )
+          .groupBy(payments.pledgeId),
+      ] as const,
+    "snapshot",
   );
 
   const site = siteRows[0];
@@ -367,7 +371,7 @@ export async function createSiteAction(
     }
 
     const data = parsed.data;
-    const created = await db.transaction(async (tx) => {
+    const created = await transaction(async (tx) => {
       const [inserted] = await tx
         .insert(sites)
         .values({
@@ -420,7 +424,7 @@ export async function updateSiteAction(
     }
 
     const data = parsed.data;
-    await db.transaction(async (tx) => {
+    await transaction(async (tx) => {
       const [existing] = await tx
         .select()
         .from(sites)
@@ -474,7 +478,7 @@ export async function softDeleteSiteAction(
   try {
     id.parse(siteId);
 
-    await db.transaction(async (tx) => {
+    await transaction(async (tx) => {
       const [existing] = await tx
         .select()
         .from(sites)

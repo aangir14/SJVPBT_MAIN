@@ -1,9 +1,10 @@
 "use server";
+import { read } from "@/db";
 import { id, checkPledge } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { db, dbRead, donors } from "@/db";
+import { transaction, donors } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 
@@ -22,16 +23,18 @@ export interface DonorOption {
 
 export async function listActiveDonors(): Promise<DonorOption[]> {
   await requireUser("read", true);
-  return dbRead
-    .select({
-      id: donors.id,
-      fullName: donors.fullName,
-      phone: donors.phone,
-      city: donors.city,
-    })
-    .from(donors)
-    .where(isNull(donors.deletedAt))
-    .orderBy(asc(donors.fullName));
+  return read((db) =>
+    db
+      .select({
+        id: donors.id,
+        fullName: donors.fullName,
+        phone: donors.phone,
+        city: donors.city,
+      })
+      .from(donors)
+      .where(isNull(donors.deletedAt))
+      .orderBy(asc(donors.fullName)),
+  );
 }
 
 export async function updateDonorAction(
@@ -50,7 +53,7 @@ export async function updateDonorAction(
     }
 
     const data = parsed.data;
-    await db.transaction(async (tx) => {
+    await transaction(async (tx) => {
       id.parse(donorId);
       await checkPledge(tx, pledgeId, donorId);
       const [existing] = await tx
@@ -104,7 +107,7 @@ export async function softDeleteDonorAction(
 ): Promise<ActionResponse> {
   const user = await requireUser("delete");
   try {
-    await db.transaction(async (tx) => {
+    await transaction(async (tx) => {
       id.parse(donorId);
       await checkPledge(tx, pledgeId, donorId);
       const [existing] = await tx

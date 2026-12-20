@@ -1,9 +1,10 @@
 "use server";
 
+import { read } from "@/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { db, sessions, users } from "@/db";
+import { transaction, sessions, users } from "@/db";
 import { requireUser } from "@/lib/auth";
 import { hashPassword } from "@/lib/auth/password";
 import { passwordError } from "@/lib/auth/policy";
@@ -38,7 +39,7 @@ const fields = {
 
 export async function listUsers() {
   await requireUser("users", true);
-  return db.select(fields).from(users).orderBy(users.username);
+  return read((db) => db.select(fields).from(users).orderBy(users.username));
 }
 
 export async function manageUserAction(form: FormData) {
@@ -46,7 +47,7 @@ export async function manageUserAction(form: FormData) {
   const parsed = input.safeParse(Object.fromEntries(form));
   if (!parsed.success) redirect("/admin/users?error=invalid");
   const data = parsed.data;
-  const result = await db.transaction(async (tx) => {
+  const result = await transaction(async (tx) => {
     const event = {
       userId: actor.id,
       entityType: "user" as const,

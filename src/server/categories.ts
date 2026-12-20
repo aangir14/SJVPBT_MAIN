@@ -3,7 +3,7 @@ import { id, routeScope } from "@/lib/validations/scope";
 
 import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { db, donationCategories, sites } from "@/db";
+import { transaction, donationCategories, sites } from "@/db";
 import { writeAuditLog } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 
@@ -37,7 +37,7 @@ export async function createCategoryAction(
       ? Number.parseInt(data.displayOrder, 10)
       : 0;
 
-    const created = await db.transaction(async (tx) => {
+    const created = await transaction(async (tx) => {
       if (scope.site !== id.parse(siteId)) throw new Error("Wrong site.");
       const [parentSite] = await tx
         .select({ id: sites.id })
@@ -108,7 +108,7 @@ export async function updateCategoryAction(
       ? Number.parseInt(data.displayOrder, 10)
       : 0;
 
-    const siteId = await db.transaction(async (tx) => {
+    const siteId = await transaction(async (tx) => {
       if (scope.category && scope.category !== categoryId)
         throw new Error("Wrong category.");
       const [existing] = await tx
@@ -174,7 +174,7 @@ export async function softDeleteCategoryAction(
   try {
     const scope = await routeScope();
 
-    const siteId = await db.transaction(async (tx) => {
+    const siteId = await transaction(async (tx) => {
       if (scope.category && scope.category !== categoryId)
         throw new Error("Wrong category.");
       const [existing] = await tx

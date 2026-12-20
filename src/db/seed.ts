@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
+import { loginSchema } from "../lib/validations/auth";
 import { passwordError } from "../lib/auth/policy";
-import dotenv from "dotenv";
+import { ownerUrl } from "../../scripts/owner";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
 import { count, eq } from "drizzle-orm";
 import type { PaymentMode } from "../config/app";
 import { hashPassword } from "../lib/auth/password";
@@ -8,19 +11,14 @@ import { rupeesToPaise } from "../lib/money";
 import {
   donationCategories,
   donors,
-  getDb,
   payments,
   pledgeLogs,
   pledges,
   sites,
   users,
-} from "./index";
-
-dotenv.config({ path: ".env.local" });
-dotenv.config();
+} from "./schema";
 
 const STAFF_DEMO_USERNAME = "staff";
-
 
 const DONOR_FIRST_NAMES = [
   "Aarav",
@@ -98,19 +96,32 @@ const PAYMENT_MODES: PaymentMode[] = [
 ];
 
 async function main() {
+  if (process.env.NODE_ENV === "production")
+    throw new Error("Seed disabled in production.");
+  const url = ownerUrl();
+  if (url.hostname !== process.env.SEED_ALLOWED_HOST)
+    throw new Error("Seed host is not on the SEED_ALLOWED_HOST allow-list.");
   const adminUsernameRaw = process.env.SEED_ADMIN_USERNAME?.trim();
   const adminPassword = process.env.SEED_ADMIN_PASSWORD;
 
   if (!adminUsernameRaw || !adminPassword) {
     throw new Error(
-      "SEED_ADMIN_USERNAME and SEED_ADMIN_PASSWORD must be set in .env.local before running db:seed."
+      "SEED_ADMIN_USERNAME and SEED_ADMIN_PASSWORD must be set in .env.local before running db:seed.",
     );
   }
 
   const adminUsername = adminUsernameRaw.toLowerCase();
+  if (
+    !loginSchema.safeParse({ username: adminUsername, password: adminPassword })
+      .success ||
+    adminUsername === STAFF_DEMO_USERNAME
+  )
+    throw new Error("Invalid seed credentials.");
   const problem = passwordError(adminUsername, adminPassword);
   if (problem) throw new Error(problem);
-  const db = getDb();
+  const db = drizzle({
+    client: new Pool({ connectionString: url.toString(), max: 1 }),
+  });
 
   console.log("Seeding users...");
 
@@ -153,7 +164,9 @@ async function main() {
     staffUserId = existingStaff.id;
     console.log(`Staff user "${STAFF_DEMO_USERNAME}" already exists.`);
   } else {
-    const staffPasswordHash = await hashPassword(randomBytes(32).toString("base64url"));
+    const staffPasswordHash = await hashPassword(
+      randomBytes(32).toString("base64url"),
+    );
     const [insertedStaff] = await db
       .insert(users)
       .values({
@@ -199,13 +212,15 @@ async function main() {
     }
 
     console.log(
-      `Database already contains ${siteCount} site(s). Skipping sample data seed.`
+      `Database already contains ${siteCount} site(s). Skipping sample data seed.`,
     );
     await db.$client.end();
     return;
   }
 
-  console.log("Seeding sample sites, categories, donors, pledges, and payments...");
+  console.log(
+    "Seeding sample sites, categories, donors, pledges, and payments...",
+  );
 
   await db.transaction(async (tx) => {
     // Sites
@@ -224,13 +239,13 @@ async function main() {
         },
         {
           name: "Upashray Wing (Placeholder)",
-          shortDescription:
-            "Community hall, dining area, and guest rooms.",
+          shortDescription: "Community hall, dining area, and guest rooms.",
           address: "88 Trust Marg, Athwa Lines",
           city: "Surat",
           status: "on_hold",
           startDate: "2026-01-15",
-          notes: "Planning phase; second site to demonstrate multi-site layout.",
+          notes:
+            "Planning phase; second site to demonstrate multi-site layout.",
         },
       ])
       .returning();
@@ -269,7 +284,8 @@ async function main() {
         {
           siteId: site1.id,
           name: "Category D",
-          description: "Placeholder fundraising category D (utility & lighting).",
+          description:
+            "Placeholder fundraising category D (utility & lighting).",
           targetAmountPaise: rupeesToPaise(1_500_000),
           status: "completed",
           displayOrder: 4,
@@ -311,11 +327,15 @@ async function main() {
             : null,
         address: `${10 + idx} Shanti Nagar, Sector ${(idx % 5) + 1}`,
         city,
-        notes: idx % 5 === 0 ? "Prefers SMS/WhatsApp receipt confirmation." : null,
+        notes:
+          idx % 5 === 0 ? "Prefers SMS/WhatsApp receipt confirmation." : null,
       };
     });
 
-    const insertedDonors = await tx.insert(donors).values(donorRows).returning();
+    const insertedDonors = await tx
+      .insert(donors)
+      .values(donorRows)
+      .returning();
 
     // Build pledges with mixed states: completed, partial, pending, overdue
     // First 35 donors across Site 1 categories (7 per category),
@@ -326,12 +346,19 @@ async function main() {
       pledgedRupees: number;
       pledgeDate: string;
       dueDate: string | null;
-      scenario: "completed" | "partial" | "pending" | "overdue_zero" | "overdue_partial";
+      scenario:
+        | "completed"
+        | "partial"
+        | "pending"
+        | "overdue_zero"
+        | "overdue_partial";
       installmentCount: number;
     };
 
     const pledgePlans: PledgePlan[] = [];
-    const baseAmounts = [51_000, 101_000, 151_000, 251_000, 501_000, 75_000, 125_000];
+    const baseAmounts = [
+      51_000, 101_000, 151_000, 251_000, 501_000, 75_000, 125_000,
+    ];
 
     for (let i = 0; i < 35; i++) {
       const cat = site1Categories[i % site1Categories.length];
@@ -362,7 +389,7 @@ async function main() {
         // overdue
         scenario = i % 2 === 1 ? "overdue_partial" : "overdue_zero";
         dueDate = "2026-09-30";
-        installmentCount = scenario === "overdue_partial" ? ((i % 2) + 1) : 0;
+        installmentCount = scenario === "overdue_partial" ? (i % 2) + 1 : 0;
       }
 
       pledgePlans.push({
@@ -413,10 +440,11 @@ async function main() {
           pledgeDate: plan.pledgeDate,
           dueDate: plan.dueDate,
           notes:
-            plan.scenario === "overdue_zero" || plan.scenario === "overdue_partial"
+            plan.scenario === "overdue_zero" ||
+            plan.scenario === "overdue_partial"
               ? "Follow-up call scheduled."
               : null,
-        }))
+        })),
       )
       .returning();
 
@@ -432,7 +460,10 @@ async function main() {
       const targetPaidPaise =
         plan.scenario === "completed"
           ? totalPledgedPaise
-          : Math.floor((totalPledgedPaise * (plan.scenario === "partial" ? 55 : 35)) / 100);
+          : Math.floor(
+              (totalPledgedPaise * (plan.scenario === "partial" ? 55 : 35)) /
+                100,
+            );
 
       const parts = plan.installmentCount;
       const baseSlice = Math.floor(targetPaidPaise / parts);
@@ -446,8 +477,13 @@ async function main() {
         if (amountPaise <= 0) continue;
 
         const mode = PAYMENT_MODES[(idx + k) % PAYMENT_MODES.length];
-        const payMonth = String(Math.min(12, 4 + ((idx + k) % 8))).padStart(2, "0");
-        const payDay = String(Math.min(28, 5 + ((idx * 3 + k * 5) % 22))).padStart(2, "0");
+        const payMonth = String(Math.min(12, 4 + ((idx + k) % 8))).padStart(
+          2,
+          "0",
+        );
+        const payDay = String(
+          Math.min(28, 5 + ((idx * 3 + k * 5) % 22)),
+        ).padStart(2, "0");
 
         let referenceNo: string | null = null;
         if (mode === "cheque") {
@@ -488,12 +524,12 @@ async function main() {
         effectiveDate: p.pledgeDate,
         reason: "Initial pledge commitment",
         changedByUserId: idx % 2 === 0 ? staffUserId : adminUserId,
-      })
+      }),
     );
     await tx.insert(pledgeLogs).values(logRows);
 
     console.log(
-      `Seeded ${insertedSites.length} sites, ${insertedCategories.length} categories, ${insertedDonors.length} donors, ${insertedPledges.length} pledges, ${logRows.length} pledge logs, and ${paymentRows.length} payments.`
+      `Seeded ${insertedSites.length} sites, ${insertedCategories.length} categories, ${insertedDonors.length} donors, ${insertedPledges.length} pledges, ${logRows.length} pledge logs, and ${paymentRows.length} payments.`,
     );
   });
 
@@ -501,6 +537,9 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Seed failed:", err);
+  console.error(
+    "Seed failed:",
+    err instanceof Error && !err.cause ? err.message : "Database error",
+  );
   process.exit(1);
 });

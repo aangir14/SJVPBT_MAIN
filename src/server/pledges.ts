@@ -1,12 +1,12 @@
 "use server";
+import { activePledge, receivedPayment } from "@/db/active";
 import { id, routeScope, checkPledge } from "@/lib/validations/scope";
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import type { CategoryStatus, PledgeStatus } from "@/config/app";
 import {
-  db,
-  dbRead,
+  transaction,
   donationCategories,
   donors,
   payments,
@@ -98,79 +98,76 @@ async function fetchCategoryPageData(
 ): Promise<CategoryPageData | null> {
   await requireUser("read", true);
   const [siteRows, categoryRows, pledgeJoinedRows, paymentStats, allDonors] =
-    await dbRead.batch([
-      dbRead
-        .select({ id: sites.id, name: sites.name })
-        .from(sites)
-        .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
-        .limit(1),
-      dbRead
-        .select()
-        .from(donationCategories)
-        .where(
-          and(
-            eq(donationCategories.id, categoryId),
-            eq(donationCategories.siteId, siteId),
-            isNull(donationCategories.deletedAt),
-          ),
-        )
-        .limit(1),
-      dbRead
-        .select({
-          pledgeId: pledges.id,
-          categoryId: pledges.categoryId,
-          donorId: donors.id,
-          donorName: donors.fullName,
-          phone: donors.phone,
-          altPhone: donors.altPhone,
-          email: donors.email,
-          address: donors.address,
-          city: donors.city,
-          donorNotes: donors.notes,
-          pledgedAmountPaise: pledges.pledgedAmountPaise,
-          pledgeDate: pledges.pledgeDate,
-          dueDate: pledges.dueDate,
-          pledgeNotes: pledges.notes,
-          statusOverride: pledges.statusOverride,
-        })
-        .from(pledges)
-        .innerJoin(donors, eq(pledges.donorId, donors.id))
-        .where(
-          and(
-            eq(pledges.categoryId, categoryId),
-            isNull(pledges.deletedAt),
-            isNull(donors.deletedAt),
-          ),
-        )
-        .orderBy(asc(donors.fullName), asc(pledges.id)),
-      dbRead
-        .select({
-          pledgeId: payments.pledgeId,
-          paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
-          lastPaymentDate: sql<string | null>`max(${payments.paymentDate})`,
-        })
-        .from(payments)
-        .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
-        .where(
-          and(
-            eq(pledges.categoryId, categoryId),
-            isNull(pledges.deletedAt),
-            isNull(payments.deletedAt),
-            isNull(payments.voidedAt),
-          ),
-        )
-        .groupBy(payments.pledgeId),
-      dbRead
-        .select({
-          id: donors.id,
-          fullName: donors.fullName,
-          phone: donors.phone,
-          city: donors.city,
-        })
-        .from(donors)
-        .where(isNull(donors.deletedAt))
-        .orderBy(asc(donors.fullName)),
-    ]);
+    await transaction(
+      async (tx) =>
+        [
+          await tx
+            .select({ id: sites.id, name: sites.name })
+            .from(sites)
+            .where(and(eq(sites.id, siteId), isNull(sites.deletedAt)))
+            .limit(1),
+          await tx
+            .select()
+            .from(donationCategories)
+            .where(
+              and(
+                eq(donationCategories.id, categoryId),
+                eq(donationCategories.siteId, siteId),
+                isNull(donationCategories.deletedAt),
+              ),
+            )
+            .limit(1),
+          await tx
+            .select({
+              pledgeId: pledges.id,
+              categoryId: pledges.categoryId,
+              donorId: donors.id,
+              donorName: donors.fullName,
+              phone: donors.phone,
+              altPhone: donors.altPhone,
+              email: donors.email,
+              address: donors.address,
+              city: donors.city,
+              donorNotes: donors.notes,
+              pledgedAmountPaise: pledges.pledgedAmountPaise,
+              pledgeDate: pledges.pledgeDate,
+              dueDate: pledges.dueDate,
+              pledgeNotes: pledges.notes,
+              statusOverride: pledges.statusOverride,
+            })
+            .from(pledges)
+            .innerJoin(donors, eq(pledges.donorId, donors.id))
+            .where(and(eq(pledges.categoryId, categoryId), activePledge))
+            .orderBy(asc(donors.fullName), asc(pledges.id)),
+          await tx
+            .select({
+              pledgeId: payments.pledgeId,
+              paidPaise: sql<string>`coalesce(sum(${payments.amountPaise}), 0)`,
+              lastPaymentDate: sql<string | null>`max(${payments.paymentDate})`,
+            })
+            .from(payments)
+            .innerJoin(pledges, eq(payments.pledgeId, pledges.id))
+            .where(
+              and(
+                eq(pledges.categoryId, categoryId),
+                isNull(pledges.deletedAt),
+                receivedPayment,
+              ),
+            )
+            .groupBy(payments.pledgeId),
+          await tx
+            .select({
+              id: donors.id,
+              fullName: donors.fullName,
+              phone: donors.phone,
+              city: donors.city,
+            })
+            .from(donors)
+            .where(isNull(donors.deletedAt))
+            .orderBy(asc(donors.fullName)),
+        ] as const,
+      "snapshot",
+    );
 
   const site = siteRows[0];
   const category = categoryRows[0];
@@ -306,7 +303,7 @@ export async function createPledgeAction(
     const data = parsed.data;
     const pledgedAmountPaise = rupeesToPaise(data.pledgedAmountRupees);
 
-    const result = await db.transaction(async (tx) => {
+    const result = await transaction(async (tx) => {
       const scope = await routeScope();
       if (scope.category !== id.parse(categoryId))
         throw new Error("Wrong category.");
@@ -493,7 +490,7 @@ export async function revisePledgeAction(
     const data = parsed.data;
     const inputAmountPaise = rupeesToPaise(data.amountRupees);
 
-    const routeIds = await db.transaction(async (tx) => {
+    const routeIds = await transaction(async (tx) => {
       await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
@@ -605,7 +602,7 @@ export async function updatePledgeAction(
     const data = parsed.data;
     const pledgedAmountPaise = rupeesToPaise(data.pledgedAmountRupees);
 
-    const routeIds = await db.transaction(async (tx) => {
+    const routeIds = await transaction(async (tx) => {
       await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
@@ -686,7 +683,7 @@ export async function softDeletePledgeAction(
 ): Promise<ActionResponse> {
   const user = await requireUser("delete");
   try {
-    const routeIds = await db.transaction(async (tx) => {
+    const routeIds = await transaction(async (tx) => {
       await checkPledge(tx, pledgeId);
       const [existing] = await tx
         .select({
