@@ -2,6 +2,8 @@
 
 ## Assumptions and local drill
 
+Use age 1.4.0 or newer for recovery. Check with `age --version`. Older clients such as Ubuntu 24.04's age 1.1.1 cannot open post-quantum backups without a separate plugin.
+
 Use a trusted encrypted workstation with Bash, Python 3, PostgreSQL 18 client tools, age and rclone. Never decrypt in CI. Test in a new disposable Neon project that has an empty database, using the owner. A local restore may be safer if the data cannot leave its jurisdiction. The source and destination must have distinct endpoint hostnames. The guard cannot identify every DNS alias. Double-check project IDs and hosts before running anything.
 
 Use separate **read-only** download keys in a private shell. The drill configures rclone through environment variables only and ignores saved remotes. Export the variables for your chosen source.

@@ -10,6 +10,8 @@ The source reported PostgreSQL 18.7. The job installs client 18, starts postgres
 
 ## One-time setup
 
+Use [age 1.4.0](https://github.com/FiloSottile/age/releases/tag/v1.4.0) or newer locally. The runner verifies the SHA-256 checksum of the pinned Linux release before using it. When updating, change both the release URL and checksum. If an older run reports a missing age-plugin-pq, start a new workflow on the updated branch and keep the existing key pair.
+
 1. Use [DB.md](DB.md) for roles. Use the direct Neon connection for backup_reader. Check SELECT on public and drizzle, including both schemas' sequences. Use a PostgreSQL URL beginning with `postgresql://backup_reader:`, a URL-encoded password, no -pooler suffix and sslmode=verify-full. Avoid non-app schemas that the reader cannot dump.
 2. Install [age](https://github.com/FiloSottile/age) locally. In a private directory outside the checkout run `age-keygen -o donations.key` then `age-keygen -y donations.key`. Store the identity file in two secure offline locations, with one accessible to a trusted recovery contact. Keep a dated record of the recipient. Only the age1… recipient goes into GitHub.
 3. Create a private Tigris bucket. Restrict the workflow key to this bucket and allow uploads and object metadata checks. Keep a separate read-only key for recovery. The workflow uses rclone with S3 provider `Other`, region `auto` and the [Tigris endpoint](https://www.tigrisdata.com/features/) `https://t3.storage.dev`. It reads credentials from environment variables only. Secure the two provider accounts independently and enable MFA.

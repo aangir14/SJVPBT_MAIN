@@ -36,10 +36,19 @@ jobs:
       - name: Install PostgreSQL 18 client and backup tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y postgresql-common age rclone jq
+          sudo apt-get install -y postgresql-common rclone jq
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y postgresql-client-18
           echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+      - name: Install age with native post-quantum support
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --max-time 90 -o age.tar.gz \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum --check
+          tar -xzf age.tar.gz age/age
+          ./age/age --version
       - name: Dump and verify in an isolated PostgreSQL 18 service
         env:
           BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
@@ -60,7 +69,7 @@ jobs:
         run: |
           umask 077
           file="$RUNNER_TEMP/donations-$(date -u +%Y%m%d-%H%M%SZ).dump.age"
-          age -r "$AGE_PUBLIC_KEY" -o "$file" "$RUNNER_TEMP/source.dump"
+          "$RUNNER_TEMP/age/age" -r "$AGE_PUBLIC_KEY" -o "$file" "$RUNNER_TEMP/source.dump"
           echo "file=$file" >> "$GITHUB_OUTPUT"
       - name: Upload ciphertext to both providers
         env:
