@@ -71,7 +71,7 @@ jobs:
           file="$RUNNER_TEMP/donations-$(date -u +%Y%m%d-%H%M%SZ).dump.age"
           "$RUNNER_TEMP/age/age" -r "$AGE_PUBLIC_KEY" -o "$file" "$RUNNER_TEMP/source.dump"
           echo "file=$file" >> "$GITHUB_OUTPUT"
-      - name: Upload ciphertext to both providers
+      - name: Upload encrypted backup to Tigris
         env:
           SCHEDULE: ${{ github.event.schedule }}
           FILE: ${{ steps.encrypted.outputs.file }}
@@ -79,10 +79,16 @@ jobs:
           TIGRIS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_ACCESS_KEY_ID }}
           TIGRIS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_SECRET_ACCESS_KEY }}
           TIGRIS_BUCKET: ${{ secrets.TIGRIS_BUCKET }}
+        run: bash scripts/upload-backup.sh "$FILE" tigris
+      - name: Upload encrypted backup to Backblaze B2
+        if: ${{ !cancelled() && steps.encrypted.outcome == 'success' }}
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          FILE: ${{ steps.encrypted.outputs.file }}
           B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           B2_BUCKET: ${{ secrets.B2_BUCKET }}
-        run: bash scripts/upload-backup.sh "$FILE"
+        run: bash scripts/upload-backup.sh "$FILE" b2
       - name: Signal success
         env:
           HC: ${{ secrets.HC_PING_URL }}

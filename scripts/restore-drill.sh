@@ -11,6 +11,7 @@ case "$object" in
   tigris:*)
     : "${TIGRIS_ACCESS_KEY_ID:?}" "${TIGRIS_SECRET_ACCESS_KEY:?}"
     [[ ${TIGRIS_ENDPOINT:?} == https://t3.storage.dev ]] || { echo 'Unexpected Tigris endpoint' >&2; exit 1; }
+    export RCLONE_CONFIG_TIGRIS_FORCE_PATH_STYLE=false
     export RCLONE_CONFIG_TIGRIS_TYPE=s3 RCLONE_CONFIG_TIGRIS_PROVIDER=Other
     export RCLONE_CONFIG_TIGRIS_ENDPOINT="$TIGRIS_ENDPOINT" RCLONE_CONFIG_TIGRIS_REGION=auto
     export RCLONE_CONFIG_TIGRIS_ACCESS_KEY_ID="$TIGRIS_ACCESS_KEY_ID"
